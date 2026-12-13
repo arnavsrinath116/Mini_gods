@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map Preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #15191c; color: #e8e4d8; font: 15px/1.4 system-ui, sans-serif; }
+  header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 12px 16px; background: #1d2327; border-bottom: 1px solid #2c353a; }
+  header h1 { font: 600 18px "Cinzel", Georgia, serif; letter-spacing: 2px; margin: 0 8px 0 0; }
+  label { display: flex; gap: 8px; align-items: center; }
+  input[type=text] { width: 110px; background: #121618; color: inherit; border: 1px solid #39444a; border-radius: 6px; padding: 6px 8px; }
+  input[type=range] { width: 160px; }
+  button { background: #3d6b5a; color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; font-weight: 600; cursor: pointer; }
+  button:hover { background: #4a8069; }
+  #info { margin-left: auto; color: #a9b3b0; min-height: 1.4em; }
+  main { padding: 16px; }
+  canvas { width: 100%; max-width: 1200px; height: auto; display: block; margin: 0 auto; border-radius: 10px; box-shadow: 0 10px 40px #0008; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Map Preview</h1>
+  <label>Players <input id="players" type="range" min="3" max="15" value="8"> <b id="pv">8</b></label>
+  <label>Seed <input id="seed" type="text"></label>
+  <button id="new">New map</button>
+  <span id="info">Hover over an island</span>
+</header>
+<main><canvas id="map"></canvas></main>
+<script type="module">
+import { generateMap } from '../shared/mapgen.js';
+import { paintMap, drawMap, countryAt } from './js/maprender.js';
+
+const $ = id => document.getElementById(id);
+const canvas = $('map');
+let painted = null, hover = -1, selected = -1, timing = '';
+
+function build() {
+  const t0 = performance.now();
+  const map = generateMap({ seed: $('seed').value, players: +$('players').value });
+  const t1 = performance.now();
+  painted = paintMap(map);
+  const t2 = performance.now();
+  timing = `generated in ${(t1 - t0).toFixed(0)} ms, painted in ${(t2 - t1).toFixed(0)} ms`;
+  hover = selected = -1;
+  redraw(); $('info').textContent = timing;
+}
+function redraw() { drawMap(canvas, painted, { highlight: hover, mine: selected }); }
+function newSeed() { $('seed').value = Math.random().toString(36).slice(2, 8); build(); }
+
+function mapXY(e) {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height];
+}
+canvas.addEventListener('mousemove', e => {
+  const id = countryAt(painted, ...mapXY(e));
+  if (id === hover) return;
+  hover = id; redraw();
+  const c = painted.map.countries[id];
+  $('info').textContent = c ? `${c.name}: ${(100 * c.areaShare).toFixed(1)}% of all land, latitude ${(c.latitude * 100).toFixed(0)}%` : timing;
+});
+canvas.addEventListener('click', e => { selected = countryAt(painted, ...mapXY(e)); redraw(); });
+$('players').addEventListener('input', () => { $('pv').textContent = $('players').value; build(); });
+$('seed').addEventListener('change', build);
+$('new').addEventListener('click', newSeed);
+document.fonts.ready.then(() => painted && redraw());
+newSeed();
+</script>
+</body>
+</html>

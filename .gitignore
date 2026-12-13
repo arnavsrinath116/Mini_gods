@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+data/
+assets-src/
+tools/sprites/out/
+kenney_*.zip

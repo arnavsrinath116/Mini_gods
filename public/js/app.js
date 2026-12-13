@@ -1,0 +1,865 @@
+// Mini Gods client. The world map is the whole screen; everything else appears on demand.
+import { generateMap } from '/shared/mapgen.js';
+import { paintMap, drawMap, countryAt } from '/js/maprender.js';
+import { RES, RES_NAMES, RULES, UPGRADES, POLICIES } from '/shared/rules.js';
+import { icon } from '/js/icons.js';
+import { IslandView, civProgress, townLook } from '/js/island.js';
+import { Tour } from '/js/tutorial.js';
+
+// ---------- helpers ----------
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const fmt = n => Math.round(n || 0).toLocaleString();
+const popFmt = k => (k >= 1000 ? (k / 1000).toFixed(2) + 'M' : Math.round(k) + 'K');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const pairKey = (a, b) => (a < b ? `${a}-${b}` : `${b}-${a}`);
+const NAME = { gold: 'Gold', ...RES_NAMES };
+const KEYS = ['gold', ...RES];
+const SPEC_TEXT = { agri: 'Agriculture', coal: 'Coal', oil: 'Oil & Gas', copper: 'Copper' };
+
+const socket = io();
+const S = {
+  lobby: null, view: null, map: null, painted: null, seed: null,
+  hover: -1, card: null, drawer: null, island: false, itab: 'overview',
+  channel: 'public', tradeTo: null, seenNews: 0, toastedNews: 0, seenChat: {}, luDirty: false,
+  endClosed: false, stage: { l: 0, t: 0, s: 1 }, aid: '',
+};
+const me = () => S.view?.me;
+const country = id => S.view?.countries[id];
+const isHost = () => S.lobby && S.lobby.hostId === S.lobby.you;
+
+const session = () => { try { return JSON.parse(sessionStorage.getItem('mg.session')); } catch { return null; } };
+const saveSession = s => sessionStorage.setItem('mg.session', JSON.stringify(s));
+const clearSession = () => sessionStorage.removeItem('mg.session');
+
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.innerHTML = icon(kind === 'err' ? 'alert' : kind || 'sun') + `<span>${esc(msg)}</span>`;
+  $('toasts').appendChild(t);
+  while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, kind === 'err' ? 4200 : 3400);
+}
+function act(type, data = {}) {
+  return new Promise(res => socket.emit('game:action', { type, ...data }, r => { if (r?.error) toast(r.error, 'err'); res(r || {}); }));
+}
+function goods(b) {
+  const parts = KEYS.filter(k => b[k] > 0).map(k => `<span>${icon(k)}${fmt(b[k])}</span>`);
+  return parts.length ? `<span class="goods">${parts.join('')}</span>` : '<span class="faint">nothing</span>';
+}
+
+// ---------- screens ----------
+function show(screen) {
+  for (const id of ['home', 'lobby', 'game']) $(id).classList.toggle('hidden', id !== screen);
+  document.body.classList.toggle('in-game', screen === 'game');
+  if (screen !== 'game') document.body.classList.remove('idle');
+}
+
+// Home background: a world that slowly drifts
+(function paintBackground() {
+  const painted = paintMap(generateMap({ seed: 'mini-gods', players: 9 }));
+  drawMap($('bg'), painted, { labels: false });
+})();
+
+// ---------- connection ----------
+// The loading screen (js/loader.js) is up from the first paint and comes down
+// once we know where you belong: home, a lobby, or your world.
+const loading = window.MGLoader;
+let lostTimer = null;
+socket.on('connect', () => {
+  clearTimeout(lostTimer);
+  const s = session();
+  if (s?.code) {
+    if (loading.shown) loading.sub(`Returning to world <b>${esc(s.code)}</b>…`);
+    socket.emit('room:join', s, r => { if (r?.error) { clearSession(); show('home'); loading.hide(); } });
+  } else { if (!S.lobby) show('home'); loading.hide(); }
+});
+socket.on('disconnect', () => {
+  loading.show('The world went quiet', 'Lost the connection to the server. Reconnecting… Your world is saved.', { now: true });
+  clearTimeout(lostTimer);
+  lostTimer = setTimeout(() => loading.sub('Still trying to reconnect…<span class="hint">Is the Mini Gods server still running on the host’s computer?</span>'), 8000);
+});
+socket.on('connect_error', () => {
+  if (!loading.shown) loading.show('Waking the world', 'Looking for the server…');
+});
+socket.on('room:update', lobby => {
+  S.lobby = lobby;
+  if (!lobby.started) { S.view = null; show('lobby'); renderLobby(); loading.hide(); }
+});
+// A new world takes a moment to draw: put the loading screen up first, then build it.
+let pendingView = null;
+socket.on('game:state', view => {
+  if (pendingView) { pendingView = view; return; }
+  if ((!S.view || S.view.seed !== view.seed) && !loading.shown) {
+    loading.show('Raising the islands', 'The world is taking shape…', { min: 1800, now: true });
+    pendingView = view;
+    setTimeout(() => { const v = pendingView; pendingView = null; applyState(v); }, 160);
+    return;
+  }
+  applyState(view);
+});
+function applyState(view) {
+  const first = !S.view || S.view.seed !== view.seed;
+  const prev = S.view;
+  S.view = view;
+  show('game');
+  if (first) setupGame();
+  loading.hide();
+  if (prev && prev.year !== view.year && !view.over) yearCard(prev);
+  announceNews();
+  renderGame();
+}
+
+// ---------- home ----------
+$('name').value = localStorage.getItem('mg.name') || '';
+const homeErr = m => { $('homeError').textContent = m || ''; };
+$('createBtn').onclick = () => {
+  const name = $('name').value.trim();
+  if (!name) { $('name').focus(); return homeErr('Enter your name first.'); }
+  localStorage.setItem('mg.name', name);
+  loading.show('Founding a world', 'Drawing the seas and the islands…', { min: 1400, now: true });
+  socket.emit('room:create', { name }, r => r.error ? failed(r.error) : saveSession({ code: r.code, token: r.token, name }));
+};
+const failed = m => { loading.hide(); homeErr(m); };
+function solo(years) {
+  const name = $('name').value.trim();
+  if (!name) { $('name').focus(); return homeErr('Enter your name first.'); }
+  localStorage.setItem('mg.name', name);
+  loading.show('Raising the islands', 'Four rulers are taking their thrones…', { min: 2400, now: true });
+  socket.emit('room:create', { name, solo: true, years }, r => r.error ? failed(r.error) : saveSession({ code: r.code, token: r.token, name }));
+}
+$('soloBtn').onclick = () => solo(30);
+$('soloQuick').onclick = () => solo(15);
+$('joinBtn').onclick = () => {
+  const name = $('name').value.trim(), code = $('joinCode').value.trim().toUpperCase();
+  if (!name) { $('name').focus(); return homeErr('Enter your name first.'); }
+  if (code.length !== 4) { $('joinCode').focus(); return homeErr('Enter the 4-letter world code.'); }
+  localStorage.setItem('mg.name', name);
+  loading.show(`Sailing to ${code}`, 'Looking for your island…', { min: 1200, now: true });
+  socket.emit('room:join', { code, name }, r => r.error ? failed(r.error) : saveSession({ code: r.code, token: r.token, name }));
+};
+$('joinCode').addEventListener('keydown', e => { if (e.key === 'Enter') $('joinBtn').click(); });
+$('name').addEventListener('keydown', e => { if (e.key === 'Enter') $('createBtn').click(); });
+
+// ---------- lobby ----------
+function renderLobby() {
+  const L = S.lobby, host = L.hostId === L.you;
+  $('lobbyCode').textContent = L.code;
+  const addrs = L.addresses || [];
+  $('lobbyUrl').innerHTML = addrs.length
+    ? `Friends on the same Wi-Fi open <b>${addrs.map(esc).join('</b> or <b>')}</b> and enter this code.`
+    : `Friends open <b>${esc(location.origin)}</b> and enter this code.`;
+  $('lobbyPlayers').innerHTML = L.players.map(p =>
+    `<li class="${p.id === L.hostId ? 'host' : ''}"><span class="dot ${p.connected ? '' : 'off'}"></span>${esc(p.name)}${p.id === L.you ? ' <span class="faint">(you)</span>' : ''}</li>`).join('');
+  $('lobbySettings').innerHTML = host
+    ? `<div class="seg">${[30, 15].map(y => `<button data-years="${y}" class="${L.settings.years === y ? 'on' : ''}">${y === 30 ? '30 years · full' : '15 years · quick'}</button>`).join('')}</div>`
+    : `<span class="dim">${L.settings.years}-year game</span>`;
+  const enough = L.players.length >= L.minPlayers;
+  $('startBtn').classList.toggle('hidden', !host);
+  $('startBtn').disabled = !enough;
+  $('lobbyMsg').textContent = host
+    ? (enough ? `${L.players.length} rulers ready. Begin when everyone is in.` : `Waiting for at least ${L.minPlayers} players (${L.players.length} so far)…`)
+    : 'Waiting for the host to begin…';
+}
+$('lobbySettings').addEventListener('click', e => { const b = e.target.closest('[data-years]'); if (b) socket.emit('room:settings', { years: Number(b.dataset.years) }); });
+$('startBtn').onclick = () => socket.emit('room:start', {}, r => r?.error && toast(r.error, 'err'));
+$('leaveBtn').onclick = () => socket.emit('room:leave', {}, () => { clearSession(); S.lobby = null; show('home'); });
+
+// ---------- game setup ----------
+const iso = new IslandView($('iso'));
+const tour = new Tour($('tour'));
+
+function setupGame() {
+  const v = S.view;
+  S.map = generateMap({ seed: v.seed, players: v.players });
+  S.painted = paintMap(S.map);
+  const d = S.painted.img.data, o = (Math.floor(S.map.height / 2) * S.map.width + 2) * 4;
+  document.documentElement.style.setProperty('--sea', `rgb(${d[o]},${d[o + 1]},${d[o + 2]})`);
+  S.seenNews = S.toastedNews = Math.max(0, ...v.news.map(n => n.id));
+  S.endClosed = false; S.card = null;
+  document.body.classList.add('idle');
+  buildStatic();
+  layoutStage();
+  if (v.myId != null) iso.setShape(S.map, v.myId);
+  const key = `mg.tour.${v.seed}.${v.myId}`;
+  if (v.me && !v.over && !localStorage.getItem(key)) loading.hidden().then(() => setTimeout(() => { if (!tour.active) startTour(); localStorage.setItem(key, '1'); }, 900));
+}
+
+function layoutStage() {
+  if (!S.map) return;
+  const vw = innerWidth, vh = innerHeight, mw = S.map.width, mh = S.map.height;
+  const fit = Math.min(vw / mw, vh / mh), cover = Math.max(vw / mw, vh / mh);
+  const s = Math.min(cover, fit * 1.04);
+  const w = mw * s, h = mh * s, l = (vw - w) / 2, t = (vh - h) / 2;
+  for (const el of [$('world'), $('markers')]) Object.assign(el.style, { left: l + 'px', top: t + 'px', width: w + 'px', height: h + 'px' });
+  S.stage = { l, t, s };
+  if (S.card != null) placeCard();
+}
+addEventListener('resize', layoutStage);
+const toScreen = (x, y) => [S.stage.l + x * S.stage.s, S.stage.t + y * S.stage.s];
+function islandRect(id) {
+  const b = S.map.countries[id].bbox, [x0, y0] = toScreen(b.x0, b.y0), [x1, y1] = toScreen(b.x1, b.y1);
+  return { left: x0, top: y0, width: x1 - x0, height: y1 - y0, right: x1, bottom: y1 };
+}
+
+// ---------- idle: the interface fades away when you stop moving ----------
+let idleTimer = null, overHud = false;
+function poke() {
+  if (!document.body.classList.contains('in-game')) return;
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(goIdle, 3600);
+}
+function goIdle() {
+  if (S.drawer || S.island || S.card != null || tour.active || overHud || !$('menu').classList.contains('hidden') || document.activeElement?.matches('input, select, textarea')) return poke();
+  document.body.classList.add('idle');
+}
+for (const ev of ['mousemove', 'pointerdown', 'keydown', 'touchstart', 'wheel']) addEventListener(ev, poke, { passive: true });
+
+let staticBuilt = false;
+function buildStatic() {
+  if (staticBuilt) return;
+  staticBuilt = true;
+
+  // HUD hover keeps it visible
+  for (const el of document.querySelectorAll('.hud > *')) {
+    el.addEventListener('mouseenter', () => { overHud = true; });
+    el.addEventListener('mouseleave', () => { overHud = false; });
+  }
+  $('helpBtn').innerHTML = icon('help');
+  $('menuBtn').innerHTML = icon('dots');
+  $('drawerClose').innerHTML = icon('close');
+  $('islandBack').innerHTML = icon('back') + 'World';
+  $('chatSend').innerHTML = icon('send');
+  $('dock').innerHTML = [
+    ['nation', 'crown', 'Nation'], ['trade', 'trade', 'Trade', 'bTrade'], ['fund', 'fund', 'Crisis'],
+    ['chat', 'chat', 'Chat', 'bChat'], ['chronicle', 'scroll', 'Chronicle', 'bNews'],
+  ].map(([k, ic, label, badge]) => `<button data-open="${k}" title="${label}">${icon(ic)}<span>${label}</span>${badge ? `<i class="badge" id="${badge}"></i>` : ''}</button>`).join('');
+
+  // map
+  const world = $('world');
+  const at = e => { const r = world.getBoundingClientRect(); return countryAt(S.painted, (e.clientX - r.left) * S.map.width / r.width, (e.clientY - r.top) * S.map.height / r.height); };
+  world.addEventListener('mousemove', e => {
+    const id = at(e);
+    world.classList.toggle('pointer', id >= 0);
+    const tip = $('hoverTip');
+    if (id >= 0) {
+      const c = country(id);
+      tip.innerHTML = `<b>${esc(c.name)}</b> · ${esc(c.playerName)}${id === S.view.myId ? ' <span class="gold-t">(you)</span>' : ''}${S.view.allies.includes(id) ? ' <span style="color:var(--ally)">ally</span>' : ''}${!c.alive ? ' <span class="faint">fallen</span>' : ''}`;
+      tip.style.left = e.clientX + 'px'; tip.style.top = e.clientY + 'px';
+      tip.classList.add('on');
+    } else tip.classList.remove('on');
+    if (id !== S.hover) { S.hover = id; renderMap(); }
+  });
+  world.addEventListener('mouseleave', () => { S.hover = -1; $('hoverTip').classList.remove('on'); renderMap(); });
+  world.addEventListener('click', e => {
+    const id = at(e);
+    $('hoverTip').classList.remove('on');
+    if (id >= 0 && id === S.view.myId) openIsland();
+    else if (id >= 0) openCard(id);
+    else closeCard();
+  });
+
+  // delegated clicks
+  document.addEventListener('click', onClick);
+  document.addEventListener('input', e => { if (e.target.id === 'aidAmount') S.aid = e.target.value; });
+  addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || tour.active) return;
+    if (!$('menu').classList.contains('hidden')) $('menu').classList.add('hidden');
+    else if (S.island) closeIsland();
+    else if (S.drawer) closeDrawer();
+    else if (S.card != null) closeCard();
+  });
+
+  // land use sliders
+  $('landUse').innerHTML = RES.map(r => `<div class="slider"><span class="l" id="lul-${r}">${icon(r)}${RES_NAMES[r]}</span><input type="range" min="0" max="100" step="5" id="lu-${r}" aria-label="${RES_NAMES[r]} land"><b id="luv-${r}"></b></div>`).join('');
+  for (const r of RES) {
+    $(`lu-${r}`).addEventListener('input', () => rebalance(r));
+    $(`lu-${r}`).addEventListener('change', () => {
+      const lu = Object.fromEntries(RES.map(k => [k, Number($(`lu-${k}`).value)]));
+      act('setLandUse', { landUse: lu }).then(() => { S.luDirty = false; });
+    });
+  }
+  // policies
+  $('policies').innerHTML = Object.entries(POLICIES).map(([k, p]) =>
+    `<div class="policy"><div class="pn">${esc(p.name)}</div><div class="seg" data-pol="${k}">${Object.entries(p.options).map(([v, n]) => `<button data-val="${v}">${n}</button>`).join('')}</div><p class="fine">${esc(p.help)}</p></div>`).join('')
+    + `<label class="toggle"><input type="checkbox" id="pol-cut"><span><b>Cut corners</b><span class="fine">+30% output of your specialty, but quality drops a level and it pollutes 20% more. Buyers see the real quality when goods arrive.</span></span></label>`;
+  $('policies').addEventListener('click', e => {
+    const b = e.target.closest('[data-val]'); if (!b) return;
+    act('setPolicy', { key: b.parentElement.dataset.pol, value: b.dataset.val });
+  });
+  $('pol-cut').onchange = e => act('setPolicy', { key: 'cutCorners', value: e.target.checked });
+  $('isleTabs').addEventListener('click', e => { const b = e.target.closest('[data-itab]'); if (b) { S.itab = b.dataset.itab; renderIsland(); } });
+
+  // trade ledger
+  $('tradeLedger').innerHTML = `<span class="h">Goods</span><span class="h" style="text-align:right">You give</span><span class="h" style="text-align:right">You ask</span>`
+    + KEYS.map(k => `<span class="r">${icon(k)}<span>${NAME[k]}<br><small id="have-t-${k}"></small></span></span><input type="number" min="0" placeholder="0" id="give-${k}" aria-label="Give ${NAME[k]}"><input type="number" min="0" placeholder="0" id="get-${k}" aria-label="Ask for ${NAME[k]}">`).join('');
+  $('sendTrade').onclick = async () => {
+    if (S.tradeTo == null) return toast('Pick who to trade with, or Everyone.', 'err');
+    const r = await act('offerTrade', { to: S.tradeTo, give: readBundle('give'), get: readBundle('get') });
+    // the amounts stay filled in, so the same deal can go to someone else
+    if (r.ok) toast(S.tradeTo === 'all' ? 'Public offer posted. Anyone can take it.' : `Offer sent to ${country(S.tradeTo).name}. Pick someone else to send it again.`, 'trade');
+  };
+  $('clearTrade').onclick = () => { clearBundle('give'); clearBundle('get'); };
+  // fund ledger
+  $('fundLedger').innerHTML = KEYS.map(k => `<span class="r">${icon(k)}<span>${NAME[k]}<br><small id="have-f-${k}"></small></span></span><input type="number" min="0" placeholder="0" id="con-${k}" aria-label="Give ${NAME[k]}">`).join('');
+  $('contribBtn').onclick = async () => {
+    const r = await act('contribute', { bundle: readBundle('con') });
+    if (r.ok) { clearBundle('con'); toast('Given in secret. Only you know.', 'fund'); }
+  };
+  // chat
+  $('chatForm').onsubmit = async e => {
+    e.preventDefault();
+    const text = $('chatInput').value.trim(); if (!text) return;
+    const r = await act('chat', { channel: S.channel, text });
+    if (r.ok) $('chatInput').value = '';
+  };
+}
+const readBundle = p => Object.fromEntries(KEYS.map(k => [k, Math.max(0, Math.floor(Number($(`${p}-${k}`).value) || 0))]));
+const clearBundle = p => { for (const k of KEYS) $(`${p}-${k}`).value = ''; };
+const fillBundle = (p, b) => { for (const k of KEYS) $(`${p}-${k}`).value = b[k] > 0 ? b[k] : ''; };
+
+function rebalance(changed) {
+  S.luDirty = true;
+  const v = Number($(`lu-${changed}`).value);
+  const others = RES.filter(r => r !== changed);
+  const cur = Object.fromEntries(others.map(r => [r, Number($(`lu-${r}`).value)]));
+  const sum = others.reduce((s, r) => s + cur[r], 0);
+  let left = 100 - v;
+  others.forEach((r, i) => {
+    let nv = i === others.length - 1 ? left : Math.round((sum ? cur[r] / sum : 1 / others.length) * (100 - v) / 5) * 5;
+    nv = Math.max(0, Math.min(left, nv));
+    $(`lu-${r}`).value = nv; left -= nv;
+  });
+  if (left !== 0) $(`lu-${changed}`).value = v + left;
+  paintSliders();
+}
+function paintSliders() { for (const r of RES) { const el = $(`lu-${r}`); el.style.setProperty('--p', el.value + '%'); $(`luv-${r}`).textContent = el.value + '%'; } }
+
+// ---------- clicks ----------
+async function onClick(e) {
+  const open = e.target.closest('[data-open]');
+  if (open) { const k = open.dataset.open; return k === 'nation' ? openIsland() : toggleDrawer(k); }
+  if (e.target.closest('#helpBtn')) return startTour();
+  if (e.target.closest('#menuBtn')) return toggleMenu();
+  if (e.target.closest('#readyBtn')) return act('ready', { ready: !me()?.ready });
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const a = b.dataset.act, id = Number(b.dataset.id);
+  switch (a) {
+    case 'close-drawer': closeDrawer(); break;
+    case 'close-card': closeCard(); break;
+    case 'close-island': closeIsland(); break;
+    case 'trade-with': S.tradeTo = id; closeCard(); openDrawer('trade'); break;
+    case 'pick-partner': S.tradeTo = b.dataset.id === 'all' ? 'all' : id; renderTrade(); break;
+    case 'reuse-trade': {
+      const t = S.view.trades.find(t => t.id === id); if (!t) break;
+      fillBundle('give', t.give); fillBundle('get', t.get);
+      if (t.status === 'declined' && S.tradeTo === t.to) S.tradeTo = null;
+      renderTrade(); $('d-trade').scrollTo({ top: 0, behavior: 'smooth' });
+      toast(S.tradeTo == null ? 'Deal copied. Pick who to send it to.' : 'Deal copied into the form.', 'trade');
+      break;
+    }
+    case 'ally-request': act('allyRequest', { to: id }).then(r => r.ok && toast('Alliance request sent in secret.', 'shield')); break;
+    case 'ally-accept': act('allyRespond', { from: id, accept: true }); break;
+    case 'ally-decline': act('allyRespond', { from: id, accept: false }); break;
+    case 'ally-leave': if (confirm('End this alliance? They will be told.')) act('leaveAlliance', { with: id }); break;
+    case 'chat-with': S.channel = pairKey(S.view.myId, id); closeCard(); openDrawer('chat'); break;
+    case 'channel': S.channel = b.dataset.ch; renderChat(); break;
+    case 'aid': {
+      const amount = Number($('aidAmount')?.value);
+      if (!amount) return toast('Enter how much gold to send.', 'err');
+      const r = await act('sendAid', { to: id, amount }); if (r.ok) { S.aid = ''; toast('Aid sent.', 'heart'); }
+      break;
+    }
+    case 'pay': act('payDisaster', {}); break;
+    case 'build': act('build', { id: b.dataset.upg }).then(r => r.ok && toast(`${UPGRADES.find(u => u.id === b.dataset.upg).name} built.`, 'temple')); break;
+    case 'accept-trade': act('respondTrade', { id, accept: true }); break;
+    case 'decline-trade': act('respondTrade', { id, accept: false }); break;
+    case 'cancel-trade': act('cancelTrade', { id }); break;
+    case 'retrain': act('retrain', { resource: b.dataset.res }); break;
+    case 'menu-tour': $('menu').classList.add('hidden'); startTour(); break;
+    case 'menu-force': $('menu').classList.add('hidden'); if (confirm('End the year for everyone now, even players who are not ready?')) act('forceEndYear'); break;
+    case 'menu-results': $('menu').classList.add('hidden'); S.endClosed = false; renderEnding(); break;
+    case 'menu-leave': case 'leave-game': if (a === 'leave-game' || confirm('Leave this game? You can rejoin later with the same name and code.')) socket.emit('room:leave', {}, () => { clearSession(); location.reload(); }); break;
+    case 'close-ending': S.endClosed = true; renderEnding(); break;
+  }
+}
+function toggleMenu() {
+  const m = $('menu');
+  if (!m.classList.contains('hidden')) return m.classList.add('hidden');
+  m.innerHTML = `<button data-act="menu-tour">${icon('help')}How to play</button>`
+    + (isHost() && !S.view.over ? `<button data-act="menu-force">${icon('hourglass')}Force end year (host)</button>` : '')
+    + (S.view.over ? `<button data-act="menu-results">${icon('star')}Show results</button>` : '')
+    + `<button data-act="menu-leave">${icon('door')}Leave game</button>`;
+  m.classList.remove('hidden');
+}
+
+// ---------- drawers ----------
+const DRAWERS = { trade: 'Trade & Diplomacy', fund: 'Crisis Fund', chat: 'Council', chronicle: 'Chronicle' };
+function toggleDrawer(k) { S.drawer === k ? closeDrawer() : openDrawer(k); }
+function openDrawer(k) {
+  if (S.island) closeIsland();
+  S.drawer = k;
+  $('drawerTitle').textContent = DRAWERS[k];
+  for (const p of document.querySelectorAll('.dpane')) p.classList.toggle('on', p.id === 'd-' + k);
+  $('drawer').classList.add('open'); $('drawer').setAttribute('aria-hidden', 'false'); document.body.classList.add('drawer-open');
+  renderGame();
+  if (k === 'chat') setTimeout(() => $('chatInput').focus(), 300);
+}
+function closeDrawer() { S.drawer = null; document.body.classList.remove('drawer-open'); $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); renderDock(); poke(); }
+
+// ---------- floating country card ----------
+function openCard(id) { S.card = id; renderCard(); renderMap(); }
+function closeCard() { if (S.card == null) return; S.card = null; $('card').classList.add('hidden'); renderMap(); poke(); }
+function placeCard() {
+  const card = $('card'), c = S.map.countries[S.card];
+  const [x, y] = toScreen(c.label.x, c.label.y);
+  const w = card.offsetWidth, h = card.offsetHeight;
+  let left = x + 60; if (left + w > innerWidth - 16) left = x - 60 - w;
+  left = clamp(left, 16, innerWidth - w - 16);
+  const top = clamp(y - h / 2, 16, innerHeight - h - 16);
+  card.style.left = left + 'px'; card.style.top = top + 'px';
+}
+
+// ---------- island close-up ----------
+function openIsland() {
+  if (!me()) return;
+  if (S.drawer) closeDrawer();
+  closeCard();
+  S.island = true;
+  document.body.classList.add('island-open');
+  const el = $('island');
+  const c = S.map.countries[S.view.myId], [x, y] = toScreen(c.label.x, c.label.y);
+  el.style.transformOrigin = `${x}px ${y}px`;
+  el.classList.remove('hidden', 'closing');
+  iso.setShape(S.map, S.view.myId);
+  renderIsland();
+  iso.start();
+  renderDock();
+}
+function closeIsland() {
+  if (!S.island) return;
+  S.island = false;
+  document.body.classList.remove('island-open');
+  const el = $('island');
+  el.classList.add('closing');
+  setTimeout(() => { if (!S.island) { el.classList.add('hidden'); el.classList.remove('closing'); iso.stop(); } }, 280);
+  renderDock(); poke();
+}
+
+// ---------- news → toasts, year card ----------
+const NEWS_ICON = { year: 'globe', disaster: 'alert', good: 'check', trade: 'trade', ally: 'shield', bad: 'alert', report: 'scroll', info: 'sun' };
+function announceNews() {
+  const v = S.view;
+  if (v.over) { S.toastedNews = Math.max(S.toastedNews, ...v.news.map(n => n.id)); return; }
+  const fresh = v.news.filter(n => n.id > S.toastedNews && n.to !== null && ['trade', 'ally', 'bad'].includes(n.kind));
+  const disasters = v.news.filter(n => n.id > S.toastedNews && n.kind === 'disaster');
+  S.toastedNews = Math.max(S.toastedNews, ...v.news.map(n => n.id));
+  for (const n of [...disasters, ...fresh].slice(-3)) toast(n.text.replace(/^\p{Extended_Pictographic}️?\s*/u, ''), n.kind === 'disaster' || n.kind === 'bad' ? 'err' : NEWS_ICON[n.kind]);
+}
+function yearCard(prev) {
+  const v = S.view, d = Math.round((v.warming - prev.warming) * 10) / 10;
+  const el = $('yearCard');
+  el.innerHTML = `<div class="n">Year ${v.year}</div><div class="s">Global Warming ${v.warming} <span class="${d > 0 ? 'bad' : 'good'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}</span> · Climate ${v.climate}</div>`;
+  el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+}
+
+// ---------- rendering ----------
+function renderGame() {
+  if (!S.view || !S.painted) return;
+  const v = S.view, m = me();
+  document.body.classList.toggle('dead', !!m && !m.alive);
+  renderMap(); renderMarkers(); renderHud(); renderDock();
+  if (S.card != null) renderCard();
+  if (S.island) renderIsland();
+  if (S.drawer) ({ trade: renderTrade, fund: renderFund, chat: renderChat, chronicle: renderChronicle })[S.drawer]();
+  const banner = $('banner');
+  if (m && !m.alive) { banner.innerHTML = `${icon('skull')} ${esc(m.name)} ${esc(m.cause)} in year ${m.elimYear}. You can still watch and talk.`; banner.classList.remove('hidden'); }
+  else banner.classList.add('hidden');
+  renderEnding();
+}
+
+function renderMap() {
+  const v = S.view; if (!v || !S.painted) return;
+  const haze = {};
+  for (const c of v.countries) if (c.alive) haze[c.id] = clamp((c.emissions - 15) / 70, 0, 1);
+  drawMap($('world'), S.painted, {
+    highlight: S.hover >= 0 ? S.hover : (S.card ?? -1), mine: v.myId ?? -1, allies: v.allies,
+    dead: v.countries.filter(c => !c.alive).map(c => c.id), haze,
+  });
+}
+function renderMarkers() {
+  const v = S.view;
+  $('markers').innerHTML = v.countries.map(c => {
+    const L = S.map.countries[c.id].label, x = L.x / S.map.width * 100, y = L.y / S.map.height * 100;
+    if (!c.alive) return `<div class="marker dead" style="left:${x}%;top:calc(${y}% - 30px)">${icon('skull')}</div>`;
+    if (c.disaster) return `<div class="marker disaster ${c.disaster.collapse ? 'collapse' : ''}" style="left:${x}%;top:calc(${y}% - 34px)" title="${esc(c.disaster.name)}">${icon(c.disaster.collapse ? 'fire' : 'alert')}</div>`;
+    return '';
+  }).join('');
+}
+
+function gaugeColor(v, target, emergency) { return v <= target ? 'var(--good)' : v < emergency ? 'var(--warn)' : 'var(--bad)'; }
+function gauge(label, ic, value, target, emergency) {
+  return `<div class="gauge" title="${label}: ${value}. Must be ${target} or lower at the end."><div class="lbl"><span>${icon(ic)}${label}</span><b>${value}</b></div>
+    <div class="bar"><i style="width:${clamp(value, 0, 100)}%;background:${gaugeColor(value, target, emergency)}"></i><b style="left:${target}%"></b></div></div>`;
+}
+function renderHud() {
+  const v = S.view, m = me();
+  $('treasury').classList.toggle('hidden', !m);
+  if (m) $('treasury').innerHTML = $('isleRes').innerHTML = `<span class="res gold-r" title="Gold: your only money">${icon('gold')}${fmt(m.gold)}</span>`
+    + RES.map(r => `<span class="res ${r === m.spec ? 'spec' : ''}" title="${RES_NAMES[r]}${r === m.spec ? ' (your specialty)' : ''}">${icon(r)}${fmt(m.stock[r])}</span>`).join('');
+  $('sky').innerHTML = `<div class="year"><div class="n">${v.over ? 'Fin' : 'Year ' + v.year}</div><div class="of">of ${v.years}</div></div>`
+    + gauge('Warming', 'thermo', v.warming, v.targets.warming, v.targets.emergencyAt)
+    + gauge('Climate', 'storm', v.climate, v.targets.climate, 100)
+    + (v.emergency && !v.over ? '<span class="emerg">Emergency · gifts ×2</span>' : v.holdStreak ? `<span class="hold">On target ${v.holdStreak}/${v.hold}</span>` : '');
+  const alive = v.countries.filter(c => c.alive), readyN = alive.filter(c => c.ready).length;
+  if (!m?.alive || v.over) { $('endTurn').innerHTML = ''; return; }
+  $('endTurn').innerHTML = `<button class="seal ${m.ready ? 'waiting' : ''}" id="readyBtn" title="${m.ready ? 'Click to take your turn back' : 'Finish your year'}">${icon(m.ready ? 'hourglass' : 'check')}<b>${m.ready ? 'Waiting' : 'End Year'}</b><small>${readyN}/${alive.length} ready</small></button>
+    <div class="ready-dots glass">${alive.map(c => `<i class="${c.ready ? 'on' : ''}" title="${esc(c.playerName)}${c.ready ? ' is ready' : ' is still playing'}"></i>`).join('')}</div>`;
+}
+function renderDock() {
+  const v = S.view; if (!v) return;
+  for (const b of $('dock').querySelectorAll('[data-open]')) b.classList.toggle('on', b.dataset.open === S.drawer || (b.dataset.open === 'nation' && S.island));
+  $('bTrade').textContent = (v.trades.filter(t => t.status === 'pending' && t.from !== v.myId && (t.to === v.myId || t.public)).length + v.allyRequests.filter(r => r.to === v.myId).length) || '';
+  if (S.drawer === 'chronicle') S.seenNews = Math.max(S.seenNews, ...v.news.map(n => n.id));
+  const newsN = v.news.filter(n => n.id > S.seenNews).length;
+  $('bNews').textContent = newsN ? Math.min(newsN, 99) : '';
+  let chatN = 0;
+  for (const [ch, msgs] of Object.entries(v.chats)) {
+    if (S.drawer === 'chat' && ch === S.channel) S.seenChat[ch] = Math.max(0, ...msgs.map(x => x.id));
+    chatN += msgs.filter(x => x.id > (S.seenChat[ch] || 0) && x.from !== v.myId).length;
+  }
+  $('bChat').textContent = chatN || '';
+}
+
+function disasterAlert(c, mine) {
+  const d = c.disaster; if (!d) return '';
+  const when = d.collapse ? `Collapsing (year ${d.collapse} of ${RULES.collapseYears}). Fixing it now costs 1.5×.` : `${d.deadline} year${d.deadline === 1 ? '' : 's'} left to fix it, or the nation collapses.`;
+  let actions = '';
+  const m = me();
+  if (mine && c.alive) actions = `<div class="actions"><button class="btn danger sm" data-act="pay">Pay ${fmt(Math.min(d.left, c.gold))} gold${d.left > c.gold ? ' (all you have)' : ''}</button><span class="fine">${fmt(d.left)} needed</span></div>`;
+  else if (m?.alive && c.alive && !S.view.over) actions = `<div class="actions"><input id="aidAmount" type="number" min="1" placeholder="Gold" value="${esc(S.aid)}"><button class="btn sm" data-act="aid" data-id="${c.id}">${icon('heart')}Send aid</button><span class="fine">${fmt(d.left)} needed</span></div>`;
+  return `<div class="alert ${d.collapse ? 'critical' : ''}"><div class="t">${icon(d.collapse ? 'fire' : 'alert')}${esc(d.name)} · ${d.severity}</div><div class="d">${when}</div>${actions}</div>`;
+}
+const stars = r => r == null ? '<span class="faint">No sales yet</span>' : `<span class="stars">${'★'.repeat(r < 0.8 ? 1 : r < 1.15 ? 2 : 3)}${'☆'.repeat(r < 0.8 ? 2 : r < 1.15 ? 1 : 0)}</span>`;
+
+function renderCard() {
+  const v = S.view, c = country(S.card), m = me(); if (!c) return;
+  const ally = v.allies.includes(c.id);
+  let h = `<button class="iconbtn x" data-act="close-card" title="Close">${icon('close')}</button>
+    <h2>${esc(c.name)}${ally ? '<span class="tag ally">Ally</span>' : ''}${!c.alive ? '<span class="tag dead">Fallen</span>' : ''}</h2>
+    <div class="who">Ruled by ${esc(c.playerName)}${S.lobby?.players.find(p => p.name === c.playerName)?.bot ? ' · computer' : ''}</div>
+    <div class="stats">
+      <div><div class="k">People</div><div class="v">${popFmt(c.pop)}</div></div>
+      <div><div class="k">Living</div><div class="v">${c.living}</div></div>
+      <div><div class="k">GDP</div><div class="v">${fmt(c.gdp)}</div></div>
+      <div><div class="k">Poverty</div><div class="v">${c.poverty}%</div></div>
+      <div><div class="k">Emissions</div><div class="v">${c.emissions} CO₂</div></div>
+      <div><div class="k">Seller rating</div><div class="v">${stars(c.rating)}</div></div>
+    </div>`;
+  if (c.gold !== undefined) h += `<div class="peek">${icon('shield')}<span class="res">${icon('gold')}${fmt(c.gold)}</span>${RES.map(r => `<span class="res">${icon(r)}${fmt(c.stock[r])}</span>`).join('')}<span>Specialty: <b>${SPEC_TEXT[c.spec]}</b></span></div>`;
+  if (!c.alive) h += `<p class="fine">${esc(c.name)} ${esc(c.cause)} in year ${c.elimYear}.</p>`;
+  h += disasterAlert(c, false);
+  if (c.alive && m?.alive && !v.over) {
+    const outReq = v.allyRequests.some(r => r.from === v.myId && r.to === c.id), inReq = v.allyRequests.some(r => r.from === c.id && r.to === v.myId);
+    h += `<div class="actions"><button class="btn gold sm" data-act="trade-with" data-id="${c.id}">${icon('trade')}Trade</button>`;
+    if (ally) h += `<button class="btn sm" data-act="chat-with" data-id="${c.id}">${icon('chat')}Whisper</button><button class="btn ghost sm" data-act="ally-leave" data-id="${c.id}">End alliance</button>`;
+    else if (inReq) h += `<button class="btn sm" data-act="ally-accept" data-id="${c.id}">${icon('shield')}Accept alliance</button><button class="btn ghost sm" data-act="ally-decline" data-id="${c.id}">Decline</button>`;
+    else if (outReq) h += `<span class="fine">Alliance request sent…</span>`;
+    else h += `<button class="btn sm" data-act="ally-request" data-id="${c.id}">${icon('shield')}Secret alliance</button>`;
+    h += '</div>';
+  }
+  const card = $('card');
+  card.innerHTML = h; card.classList.remove('hidden');
+  placeCard();
+}
+
+// ---- island ----
+function sparkline(values, color) {
+  if (values.length < 2) return '';
+  const W = 300, H = 54, lo = Math.min(...values) * 0.97, hi = Math.max(...values) * 1.03 || 1;
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * W},${H - ((v - lo) / (hi - lo || 1)) * (H - 6) - 3}`);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="sg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    <polygon points="0,${H} ${pts.join(' ')} ${W},${H}" fill="url(#sg)"/><polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+const envColor = x => x >= 60 ? 'var(--good)' : x >= 35 ? 'var(--warn)' : 'var(--bad)';
+
+function renderIsland() {
+  const v = S.view, m = me(); if (!m) return;
+  const civ = civProgress(m);
+  skyTint(m, civ.clean);
+  const allyInfo = Object.fromEntries(v.countries.filter(c => v.allies.includes(c.id) && c.alive)
+    .map(c => [c.id, { pop: c.pop, built: c.upgrades?.length || 0, land: Math.round(c.env?.land ?? 50), living: c.living }]));
+  iso.setState({ allies: v.allies, allyInfo, living: m.living, litter: m.envFactors?.litterLand || 0, litterWater: m.envFactors?.litterWater || 0, pop: m.pop, popCap: m.popCap, env: m.env, landUse: m.landUse, spec: m.spec, upgrades: m.upgrades, cleanShare: civ.clean, alive: m.alive, disaster: m.disaster ? { type: m.disaster.type } : null, emissions: m.emissions, civ: civ.value });
+  $('isleName').textContent = m.name;
+  $('isleSub').innerHTML = `Ruled by ${esc(m.playerName)} · Specialty <b class="gold-t">${SPEC_TEXT[m.spec]}</b> · ${m.baseQuality} quality`;
+  const span = Math.max(1, civ.to - civ.from);
+  $('civ').innerHTML = `<div class="fine">Civilization</div><div class="age">${civ.age}</div><div class="bar"><i style="width:${civ.value}%"></i></div>
+    <div class="fine"><span>${civ.value} / 100</span><span>${civ.next ? `${civ.next} at ${civ.to}` : 'The peak of civilization'}</span></div>`;
+  const prevPop = m.trend.length > 1 ? m.trend[m.trend.length - 2].pop : m.pop;
+  const dPop = m.pop - prevPop;
+  $('isleChips').innerHTML = [
+    [`people`, `<b>${popFmt(m.pop)}</b> <span class="${dPop >= 0 ? 'good' : 'bad'}">${dPop >= 0 ? '▲' : '▼'}${popFmt(Math.abs(dPop))}</span>`, 'var(--text)'],
+    ['air', `Air <b>${Math.round(m.env.air)}</b>`, envColor(m.env.air)],
+    ['land', `Land <b>${Math.round(m.env.land)}</b>`, envColor(m.env.land)],
+    ['water', `Water <b>${Math.round(m.env.water)}</b>`, envColor(m.env.water)],
+    ['energy', `Clean energy <b>${Math.round(civ.clean * 100)}%</b>`, civ.clean > 0.5 ? 'var(--good)' : civ.clean > 0 ? 'var(--warn)' : 'var(--faint)'],
+  ].map(([ic, t, c]) => `<span class="isle-chip"><span style="color:${c}">${icon(ic)}</span>${t}</span>`).join('');
+  for (const b of $('isleTabs').children) b.classList.toggle('on', b.dataset.itab === S.itab);
+  for (const p of ['overview', 'build', 'laws']) $('i-' + p).classList.toggle('hidden', p !== S.itab);
+  ({ overview: renderOverview, build: renderBuild, laws: renderLaws })[S.itab](civ);
+}
+
+/** Why the land and water are getting dirtier (or cleaner), from what surrounds them. */
+function envWhy(m) {
+  const f = m.envFactors; if (!f) return '';
+  const n = x => x.toFixed(1), rows = [];
+  if (f.litterLand >= 0.05) rows.push(['bad', `<b>Littering:</b> −${n(f.litterLand)} land, −${n(f.litterWater)} water a year. `
+    + (f.edu > 0 ? `Schooling has cut it by ${Math.round(f.edu * 100)}%; more education stops the rest.` : 'Nobody has taught people not to. Build <b>Public schools</b> to stop most of it.')]);
+  else rows.push(['good', '<b>No littering:</b> your people are educated and keep the streets clean.']);
+  if (f.fallout >= 0.05) rows.push(['bad', `<b>Acid rain:</b> dirty air settles on land and water, −${n(f.fallout)} each.`]);
+  if (f.runoff >= 0.05) rows.push(['bad', `<b>Runoff:</b> dirty land washes into the rivers, −${n(f.runoff)} water.`]);
+  if (Math.abs(f.sea) >= 0.05) rows.push(f.sea > 0 ? ['good', `<b>The sea:</b> cleaner water from other islands reaches your coast, +${n(f.sea)}.`] : ['bad', `<b>The sea:</b> dirty water from other islands drifts to your coast, −${n(-f.sea)}.`]);
+  return `<ul class="why">${rows.map(([k, t]) => `<li class="${k}">${t}</li>`).join('')}</ul>`;
+}
+/** The island's sky: hazy brown over dirty air and fossil power, clear blue when air is clean. */
+function skyTint(m, clean) {
+  const a = clamp((m.env.air - 10) / 75 * 0.8 + clean * 0.2, 0, 1);
+  const mix = (x, y) => x.map((v, i) => Math.round(v + (y[i] - v) * a));
+  const el = $('island').style;
+  el.setProperty('--sky-a', `rgb(${mix([70, 62, 44], [34, 92, 118])})`);
+  el.setProperty('--sky-b', `rgb(${mix([30, 27, 20], [12, 36, 48])})`);
+}
+function renderOverview(civ) {
+  const v = S.view, m = me(), f = m.forecast;
+  const pops = m.trend.map(t => t.pop);
+  const prevPop = pops.length > 1 ? pops[pops.length - 2] : m.pop;
+  const growth = prevPop ? (m.pop - prevPop) / prevPop * 100 : 0;
+  const fuelHave = m.stock.coal + m.stock.oil * 1.5;
+  const fuelNeed = Math.max(0, f.energyNeed - m.cleanEnergy);
+  const foodHave = m.stock.agri + f.produced.agri;
+  const co2 = Math.round(Math.min(fuelNeed, fuelHave));
+  const fee = Math.max(0, co2 - v.allowance) * RULES.carbonFee;
+  const foodOk = foodHave >= f.foodNeed, energyOk = m.cleanEnergy + fuelHave >= f.energyNeed;
+  const cleanPct = clamp(m.cleanEnergy / Math.max(1, f.energyNeed) * 100, 0, 100);
+  const r = m.lastReport;
+  $('i-overview').innerHTML = `
+    ${disasterAlert(m, true)}
+    <section class="block">
+      <h4>Population</h4>
+      <div class="headline"><div class="big">${popFmt(m.pop)}</div><div class="delta ${growth >= 0 ? 'good' : 'bad'}">${growth >= 0 ? '▲' : '▼'} ${Math.abs(growth).toFixed(1)}% last year</div></div>
+      ${sparkline(pops, '#e8c77a')}
+      <p class="fine">Room for up to ${popFmt(m.popCap)}. People grow with clean air, land and water, food and services. Living conditions: <b>${m.living}</b> (good is ${RULES.goodLiving}+).</p>
+      ${(() => { const L = townLook(m.living); return `<p class="fine look-note">Your towns look <b>${L.name.toLowerCase()}</b>${L.next ? `: at ${L.next[0]}+ living they turn ${L.next[2].toLowerCase()}` : ': gardens and flowers everywhere'}.</p>`; })()}
+    </section>
+    <section class="block">
+      <h4>How clean is it</h4>
+      <div class="meters">${[['air', 'Air'], ['land', 'Land'], ['water', 'Water']].map(([k, n]) => `<div class="meter-row"><span class="l">${icon(k)}${n}</span><div class="bar"><i style="width:${m.env[k]}%;background:${envColor(m.env[k])};color:${envColor(m.env[k])}"></i></div><b>${Math.round(m.env[k])}</b></div>`).join('')}</div>
+      ${envWhy(m)}
+    </section>
+    <section class="block">
+      <h4>Energy</h4>
+      <div class="mix" title="Clean vs fossil energy"><i style="width:${cleanPct}%;background:var(--good)"></i><i style="width:${100 - cleanPct}%;background:#7a6a5a"></i></div>
+      <p class="fine"><span class="good">Clean ${fmt(m.cleanEnergy)}</span> of ${fmt(f.energyNeed)} needed. The rest burns coal, then oil & gas.${m.cleanEnergy ? '' : ' Build solar, hydro or nuclear in the Build tab.'}</p>
+    </section>
+    <section class="block">
+      <h4>This year</h4>
+      <div class="needs">
+        <div class="need ${foodOk ? '' : 'bad'}">${icon('agri')}<div><div class="t">Food</div><div class="s">Need ${fmt(f.foodNeed)} · have ${fmt(m.stock.agri)} + harvest ${fmt(f.produced.agri)}</div></div><span class="ok ${foodOk ? 'yes' : 'no'}">${foodOk ? 'Enough' : 'Short'}</span></div>
+        <div class="need ${energyOk ? '' : 'bad'}">${icon('energy')}<div><div class="t">Energy</div><div class="s">Need ${fmt(f.energyNeed)} · clean ${fmt(m.cleanEnergy)} + fuel ${fmt(fuelHave)}</div></div><span class="ok ${energyOk ? 'yes' : 'no'}">${energyOk ? 'Enough' : 'Short'}</span></div>
+        <div class="need">${icon('factory')}<div><div class="t">Carbon</div><div class="s">About ${fmt(co2)} CO₂ · allowance ${v.allowance}</div></div><span class="ok ${fee ? 'meh' : 'yes'}">${fee ? `Fee ≈ ${fmt(fee)}` : 'No fee'}</span></div>
+      </div>
+      ${!foodOk || !energyOk ? `<p class="fine" style="margin-top:8px">Short on something? Buy it from another nation in <b>Trade</b>, or change your land use in <b>Laws</b>.</p>` : ''}
+    </section>
+    <section class="block">
+      <h4>Stores</h4>
+      <table class="res-t"><tr><th>Goods</th><th>Stock</th><th>Next harvest</th><th>Deposits</th></tr>
+        ${RES.map(k => `<tr class="${k === m.spec ? 'spec' : ''}"><td>${icon(k)}${RES_NAMES[k]}</td><td>${fmt(m.stock[k])}</td><td>+${fmt(f.produced[k])}</td><td>${k === 'agri' ? '∞' : fmt(m.reserves[k])}</td></tr>`).join('')}
+      </table>
+    </section>
+    ${r ? `<section class="block"><h4>Last year</h4><div class="report">
+      <div><span>Taxes</span><span class="good">+${fmt(r.taxes)}</span></div>
+      ${r.tourism ? `<div><span>Tourism</span><span class="good">+${fmt(r.tourism)}</span></div>` : ''}
+      ${r.mined ? `<div><span>Gold mines</span><span class="good">+${fmt(r.mined)}</span></div>` : ''}
+      ${r.dividend ? `<div><span>Carbon dividend</span><span class="good">+${fmt(r.dividend)}</span></div>` : ''}
+      <div><span>Running costs</span><span class="bad">−${fmt(r.running)}</span></div>
+      ${r.treasury ? `<div><span>Treasury upkeep</span><span class="bad">−${fmt(r.treasury)}</span></div>` : ''}
+      ${r.fee ? `<div><span>Carbon fee</span><span class="bad">−${fmt(r.fee)}</span></div>` : ''}
+      <div><span>Food</span><span class="${r.shortfall > 0 ? 'bad' : ''}">${r.shortfall > 0 ? `${Math.round(r.shortfall * 100)}% short` : 'Everyone fed'}</span></div>
+      <div><span>Energy</span><span>${Math.round(r.energyRatio * 100)}% met · ${fmt(r.co2)} CO₂</span></div>
+    </div></section>` : ''}`;
+}
+
+const CAT_ICON = { Energy: 'energy', Education: 'cap', Health: 'cross', Infrastructure: 'road' };
+function renderBuild() {
+  const m = me(), over = S.view.over;
+  $('i-build').innerHTML = `<p class="fine" style="margin:6px 0 14px">Buildings cost gold and copper, plus 3% of their price every year in upkeep. They start working at the end of the year.</p>`
+    + Object.keys(CAT_ICON).map(cat => `<div class="upg-cat"><h4>${icon(CAT_ICON[cat])}${cat}</h4>${UPGRADES.filter(u => u.cat === cat).map(u => {
+      const built = m.upgrades.includes(u.id), reqOk = m.buildable.find(b => b.id === u.id)?.ok;
+      const goldOk = m.gold >= u.cost, cuOk = m.stock.copper >= u.copper;
+      let right;
+      if (built) right = `<span class="done">${icon('check')}Built</span>`;
+      else if (!reqOk) right = `<span class="lock">${icon('lock')}${esc(u.req)}</span>`;
+      else right = `<button class="btn ${goldOk && cuOk ? 'gold' : ''} sm" data-act="build" data-upg="${u.id}" ${goldOk && cuOk && m.alive && !over ? '' : 'disabled'}>Build</button>`;
+      return `<div class="upg ${built ? 'built' : ''}"><div class="nm">${esc(u.name)}</div><div class="ds">${esc(u.desc)}</div>
+        <div class="cost"><span class="${goldOk || built ? '' : 'short'}">${icon('gold')}${fmt(u.cost)}</span>${u.copper ? `<span class="${cuOk || built ? '' : 'short'}">${icon('copper')}${u.copper}</span>` : ''}</div>${right}</div>`;
+    }).join('')}</div>`).join('');
+}
+
+function renderLaws() {
+  const m = me(), dis = !m.alive || S.view.over;
+  if (!S.luDirty) for (const r of RES) $(`lu-${r}`).value = m.landUse[r];
+  paintSliders();
+  for (const r of RES) $(`lul-${r}`).classList.toggle('spec', r === m.spec);
+  $('luNote').textContent = `How your workers are split. Your specialty (${SPEC_TEXT[m.spec]}) produces at 100%; farming anything else at ${RULES.agriEff * 100}%, other mining at ${RULES.otherEff * 100}%.${m.retrained ? ` Retrained: ${RES_NAMES[m.retrained]} at ${RULES.retrainEff * 100}%.` : ''}`;
+  for (const seg of $('policies').querySelectorAll('[data-pol]')) for (const b of seg.children) { b.classList.toggle('on', m.policies[seg.dataset.pol] === b.dataset.val); b.disabled = dis; }
+  $('pol-cut').checked = m.cutCorners;
+  for (const el of $('i-laws').querySelectorAll('input')) el.disabled = dis;
+  let rt = '';
+  if (m.spec === 'coal') {
+    rt = '<h4>Just transition</h4>';
+    if (m.retrained) rt += `<p class="fine">Your coal workers were retrained for ${RES_NAMES[m.retrained]}.</p>`;
+    else if (m.upgrades.includes('schools')) rt += `<p class="fine" style="margin-bottom:10px">The world is moving off coal. Retrain your miners so another resource produces at ${RULES.retrainEff * 100}%, with new deposits.</p><div class="actions">${['copper', 'oil', 'agri'].map(r => `<button class="btn sm" data-act="retrain" data-res="${r}" ${dis ? 'disabled' : ''}>${icon(r)}${RES_NAMES[r]}</button>`).join('')}</div>`;
+    else rt += `<p class="fine">Build Public schools to retrain your coal miners for another resource.</p>`;
+  }
+  $('retrainBlock').innerHTML = rt;
+  $('retrainBlock').classList.toggle('hidden', !rt);
+}
+
+// ---- drawers ----
+function renderTrade() {
+  const v = S.view, m = me(); if (!m) return;
+  const others = v.countries.filter(c => c.id !== v.myId && c.alive);
+  if (S.tradeTo !== 'all' && !others.some(c => c.id === S.tradeTo)) S.tradeTo = null;
+  $('tradePartners').innerHTML = (others.length ? `<button class="chip everyone ${S.tradeTo === 'all' ? 'on' : ''}" data-act="pick-partner" data-id="all">${icon('globe')}Everyone <span class="faint">public</span></button>` : '') + others.map(c => `<button class="chip ${c.id === S.tradeTo ? 'on' : ''}" data-act="pick-partner" data-id="${c.id}">${v.allies.includes(c.id) ? icon('shield') : ''}${esc(c.name)} <span class="faint">${esc(c.playerName)}</span></button>`).join('') || '<p class="empty">No one left to trade with.</p>';
+  for (const k of KEYS) $(`have-t-${k}`).textContent = `you have ${fmt(k === 'gold' ? m.gold : m.stock[k])}`;
+  const name = id => esc(country(id)?.name);
+  const dis = !m.alive || v.over;
+  for (const el of $('d-trade').querySelectorAll('.ledger input, #sendTrade, #clearTrade')) el.disabled = dis;
+  $('sendTrade').textContent = S.tradeTo === 'all' ? 'Post to everyone' : S.tradeTo != null ? `Send to ${country(S.tradeTo)?.name}` : 'Send offer';
+  const incoming = v.trades.filter(t => t.from !== v.myId && (t.to === v.myId || (t.public && t.status === 'pending'))).reverse();
+  $('incoming').innerHTML = incoming.length ? incoming.map(t => `<div class="offer ${t.public ? 'public' : ''}"><div class="top"><span class="who">${name(t.from)}${t.public ? ' <span class="tag pub">Public</span>' : ''}</span><span class="status ${t.status}">${t.status}</span></div>
+      <div class="line"><span>They give</span>${goods(t.give)}</div><div class="line"><span>They want</span>${goods(t.get)}</div>
+      ${t.status === 'pending' && !dis ? `<div class="actions"><button class="btn gold sm" data-act="accept-trade" data-id="${t.id}">${t.public ? 'Take it' : 'Accept'}</button>${t.public ? '<span class="fine">First to take it gets it</span>' : `<button class="btn ghost sm" data-act="decline-trade" data-id="${t.id}">Decline</button>`}</div>` : ''}</div>`).join('')
+    : '<p class="empty">No offers yet.</p>';
+  const outgoing = v.trades.filter(t => t.from === v.myId).reverse();
+  const toWho = t => t.public ? (t.status === 'accepted' ? `Public · taken by ${name(t.to)}` : 'To everyone') : `To ${name(t.to)}`;
+  $('outgoing').innerHTML = outgoing.length ? outgoing.map(t => `<div class="offer ${t.public ? 'public' : ''}"><div class="top"><span class="who">${toWho(t)}</span><span class="status ${t.status}">${t.status === 'pending' && t.public ? 'open' : t.status}</span></div>
+      <div class="line"><span>You give</span>${goods(t.give)}</div><div class="line"><span>You want</span>${goods(t.get)}</div>
+      ${dis ? '' : `<div class="actions">${t.status === 'pending' ? `<button class="btn ghost sm" data-act="cancel-trade" data-id="${t.id}">Withdraw</button>` : ''}<button class="btn sm" data-act="reuse-trade" data-id="${t.id}">${icon('trade')}${t.status === 'declined' ? 'Offer to someone else' : 'Use again'}</button></div>`}</div>`).join('')
+    : '<p class="empty">You haven\'t sent any offers.</p>';
+  const inReq = v.allyRequests.filter(r => r.to === v.myId), outReq = v.allyRequests.filter(r => r.from === v.myId);
+  let al = '<p class="fine" style="margin-bottom:10px">Allies see each other\'s gold and stores and can whisper privately. Nobody else knows.</p>';
+  al += inReq.map(r => `<div class="offer"><div class="top"><span class="who">${name(r.from)} wants an alliance</span></div><div class="actions"><button class="btn gold sm" data-act="ally-accept" data-id="${r.from}">Accept</button><button class="btn ghost sm" data-act="ally-decline" data-id="${r.from}">Decline</button></div></div>`).join('');
+  al += outReq.map(r => `<p class="fine">Waiting for ${name(r.to)} to answer…</p>`).join('');
+  al += v.allies.map(id => `<div class="offer"><div class="top"><span class="who">${icon('shield')} ${name(id)}</span><span class="tag ally">Ally</span></div><div class="actions"><button class="btn sm" data-act="chat-with" data-id="${id}">${icon('chat')}Whisper</button><button class="btn ghost sm" data-act="ally-leave" data-id="${id}">End</button></div></div>`).join('');
+  if (!v.allies.length && !inReq.length) al += '<p class="empty">No allies. Click an island on the map to propose one.</p>';
+  $('alliances').innerHTML = al;
+}
+
+function chart(history) {
+  const W = 380, H = 120, years = S.view.years, x = y => y / years * W, y = v => H - v / 100 * H;
+  const line = k => history.map(h => `${x(h.year)},${y(h[k])}`).join(' ');
+  const t = S.view.targets;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <rect x="0" y="${y(t.warming)}" width="${W}" height="${H - y(t.warming)}" fill="rgba(143,211,168,.07)"/>
+    <line x1="0" x2="${W}" y1="${y(t.warming)}" y2="${y(t.warming)}" stroke="rgba(143,211,168,.6)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
+    <polyline points="${line('climate')}" fill="none" stroke="#8ec5e8" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <polyline points="${line('warming')}" fill="none" stroke="#f0b35e" stroke-width="2.4" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function renderFund() {
+  const v = S.view, m = me();
+  $('fundInfo').innerHTML = `<div class="big-gauges">${gauge('Global Warming', 'thermo', v.warming, v.targets.warming, v.targets.emergencyAt)}${gauge('Climate Change', 'storm', v.climate, v.targets.climate, 100)}</div>
+    ${chart(v.history)}
+    <div class="legend"><span><i style="background:#f0b35e"></i>Warming</span><span><i style="background:#8ec5e8"></i>Climate</span><span><i style="background:rgba(143,211,168,.7)"></i>Target zone</span></div>
+    <ul class="rules">
+      <li>${icon('star')}<span><b>To win:</b> warming ≤ ${v.targets.warming} and climate ≤ ${v.targets.climate} for the last ${v.hold} years. Otherwise <b>everyone loses</b>.</span></li>
+      <li>${icon('factory')}<span>Warming rises as nations burn coal and oil, and creeps up on its own. Gifts pull it down, by at most ${RULES.maxDrop} a year.</span></li>
+      <li>${icon('storm')}<span>Climate follows warming a few years later. A wild climate shrinks harvests and brings more disasters.</span></li>
+      <li>${icon('alert')}<span>At warming ${v.targets.emergencyAt}+ it's an <b>emergency</b>: every gift counts double.</span></li>
+      <li>${icon('gold')}<span><b>Carbon fee:</b> ${v.allowance} CO₂ free this year, then ${RULES.carbonFee} gold per unit. Half goes to the fund, half to nations under the limit.</span></li>
+    </ul>
+    ${m ? `<div class="mini-stats"><div><div class="k">Your CO₂ last year</div><div class="v">${m.emissions}</div></div><div><div class="k">You've given</div><div class="v gold-t">${fmt(m.contributed)}</div></div>
+      <div><div class="k">Fees paid</div><div class="v">${fmt(m.feesPaid)}</div></div><div><div class="k">Dividends</div><div class="v">${fmt(m.dividends)}</div></div></div>` : ''}`;
+  if (m) for (const k of KEYS) $(`have-f-${k}`).textContent = `you have ${fmt(k === 'gold' ? m.gold : m.stock[k])}`;
+  const dis = !m?.alive || v.over;
+  for (const el of $('d-fund').querySelectorAll('input, #contribBtn')) el.disabled = dis;
+}
+
+function renderChat() {
+  const v = S.view;
+  const channels = ['public', ...v.allies.map(id => pairKey(v.myId, id))];
+  if (!channels.includes(S.channel)) S.channel = 'public';
+  const label = ch => ch === 'public' ? `${icon('globe')}Everyone` : `${icon('shield')}${esc(country(Number(ch.split('-').find(x => Number(x) !== v.myId)))?.name)}`;
+  $('channels').innerHTML = channels.map(ch => {
+    const unread = (v.chats[ch] || []).filter(x => x.id > (S.seenChat[ch] || 0) && x.from !== v.myId).length;
+    return `<button class="chip ${ch === S.channel ? 'on' : ''}" data-act="channel" data-ch="${ch}">${label(ch)}${unread && ch !== S.channel ? `<i class="badge">${unread}</i>` : ''}</button>`;
+  }).join('');
+  const box = $('messages');
+  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const msgs = v.chats[S.channel] || [];
+  box.innerHTML = msgs.length ? msgs.map(x => `<div class="msg ${x.from === v.myId ? 'mine' : ''}"><div class="from">${esc(x.player)} · ${esc(x.name)}</div>${esc(x.text)}</div>`).join('')
+    : `<p class="empty" style="margin:auto;text-align:center">${S.channel === 'public' ? 'Everyone can read this channel.' : 'Only the two of you can read this.'}</p>`;
+  if (near || S._ch !== S.channel) box.scrollTop = box.scrollHeight;
+  S._ch = S.channel;
+  S.seenChat[S.channel] = Math.max(0, ...msgs.map(x => x.id));
+  renderDock();
+}
+
+function renderChronicle() {
+  const v = S.view;
+  let html = '', yr = null;
+  for (const n of [...v.news].reverse()) {
+    if (n.year !== yr) { yr = n.year; html += `<div class="yr-head">Year ${yr}</div>`; }
+    html += `<div class="ev ${n.kind}">${icon(NEWS_ICON[n.kind] || 'sun')}<span>${esc(n.text.replace(/^\p{Extended_Pictographic}️?\s*/u, ''))}${n.to !== null ? '<span class="me">only you</span>' : ''}</span></div>`;
+  }
+  $('newsList').innerHTML = html;
+  S.seenNews = Math.max(S.seenNews, ...v.news.map(n => n.id));
+  renderDock();
+}
+
+// ---- ending ----
+function renderEnding() {
+  const v = S.view, el = $('ending');
+  if (!v.over || S.endClosed) { el.classList.add('hidden'); return; }
+  const r = v.result, byId = Object.fromEntries(r.reckoning.map(x => [x.id, x]));
+  const top = r.ranked.slice(0, 3).map(id => byId[id]);
+  const order = [[top[1], 'p2', 'II'], [top[0], 'p1', 'I'], [top[2], 'p3', 'III']];
+  el.classList.toggle('lost', !r.win);
+  el.innerHTML = `<div class="end-inner">
+    <div class="eyebrow">Year ${Math.min(v.year, v.years)} · the end</div>
+    <h1 class="end-title">${r.win ? 'The World Endures' : 'The World Is Lost'}</h1>
+    <p class="end-sub">${r.win ? 'Warming and climate were brought under control. Every nation still standing shares the victory.' : r.reckoning.every(x => !x.alive) ? 'Every nation collapsed before the planet could be saved.' : 'The crises were not tamed in time. Every nation falls with the planet.'} Final warming ${v.warming}, climate ${v.climate}.</p>
+    <h4>Legacy</h4>
+    ${top.length ? `<div class="podium">${order.map(([x, cls, rk]) => x ? `<div class="${cls}"><div class="rank">${rk}</div><div class="nm">${esc(x.name)}</div><div class="pts">${esc(x.playerName)} · ${x.legacy} pts</div></div>` : '').join('')}</div>` : '<p class="dim">No nation survived.</p>'}
+    <h4>The Reckoning · who really helped</h4>
+    <table class="reckon"><tr><th>Nation</th><th>Ruler</th><th class="num">Gave in secret</th><th class="num">Carbon fees</th><th class="num">Aid sent</th><th class="num">Living</th><th class="num">Legacy</th></tr>
+      ${[...r.reckoning].sort((a, b) => b.contributed - a.contributed).map(x => `<tr class="${x.alive ? '' : 'dead'}"><td>${esc(x.name)}${x.alive ? '' : ' (fallen)'}</td><td>${esc(x.playerName)}</td><td class="num">${fmt(x.contributed)}</td><td class="num">${fmt(x.feesPaid)}</td><td class="num">${fmt(x.aidGiven)}</td><td class="num">${x.living}</td><td class="num"><b>${x.alive ? x.legacy : '–'}</b></td></tr>`).join('')}
+    </table>
+    <p class="fine" style="margin-bottom:22px">Legacy = living conditions + population growth + gifts to the crisis fund + gold.</p>
+    <div class="actions" style="justify-content:center"><button class="btn" data-act="close-ending">View the world</button><button class="btn gold" data-act="leave-game">Back to start</button></div>
+  </div>`;
+  el.classList.remove('hidden');
+}
+
+// ---------- tutorial ----------
+function startTour() {
+  const v = S.view, m = me(); if (!v || !m) return;
+  closeCard(); if (S.drawer) closeDrawer(); if (S.island) closeIsland();
+  $('menu').classList.add('hidden');
+  document.body.classList.remove('idle');
+  const show = () => document.body.classList.remove('idle');
+  tour.start([
+    { title: 'Welcome, Mini God', body: `You rule one island in a world that is heating up. Every nation starts on dirty coal power. <b>Cool the planet together within ${v.years} years, or every nation falls with it.</b><br><br>The screen stays clear so you can see the world. Move your mouse and the controls appear.`, before: show },
+    { title: `This is ${m.name}`, body: `Your island glows gold. <b>Click it any time</b> to look inside: your people, pollution, energy and buildings. Your island's specialty is <b>${SPEC_TEXT[m.spec]}</b>: you make more of it than anyone.`, rect: () => islandRect(v.myId), round: 24, before: show },
+    { title: 'Two crises', body: `<b>Global Warming</b> and <b>Climate Change</b>. Both bars must sit below their white lines for the <b>last ${v.hold} years</b>. If they don't, everyone loses, however rich they are.`, el: () => $('sky'), before: show },
+    { title: 'Your treasury', body: `<b>Gold</b> is the only money. End a year below zero and your nation falls. Next to it are your stores of food, coal, oil & gas and copper. <b>You start with only one resource</b>, so you'll need the others.`, el: () => $('treasury'), before: show },
+    { title: 'Nation', body: 'Opens your island: check that you have enough <b>food and energy</b> this year, <b>build</b> clean power and services, and set your <b>laws</b>.', el: () => $('dock').querySelector('[data-open=nation]'), before: show },
+    { title: 'Trade & Diplomacy', body: 'Buy what you lack and sell what you have. Offers are paid instantly and can\'t be broken. You can also form <b>secret alliances</b>: allies see each other\'s stores and can whisper privately.', el: () => $('dock').querySelector('[data-open=trade]'), before: show },
+    { title: 'Crisis Fund', body: 'Give gold or goods <b>in secret</b> to cool the planet. Nobody sees who gave what until the final Reckoning. Some will give. Some will hide.', el: () => $('dock').querySelector('[data-open=fund]'), before: show },
+    { title: 'Council & Chronicle', body: 'Talk to everyone (or whisper to allies), and read the Chronicle: every trade, disaster and new year is written down there.', rect: () => { const a = $('dock').querySelector('[data-open=chat]').getBoundingClientRect(), b = $('dock').querySelector('[data-open=chronicle]').getBoundingClientRect(); return { left: a.left, top: a.top, width: b.right - a.left, height: a.height, right: b.right, bottom: a.bottom }; }, before: show },
+    { title: 'Other islands', body: 'Click any other island to see how it\'s doing, trade with it, propose an alliance, or send aid when a disaster strikes. If nobody fixes a disaster in time, that nation collapses.', rect: () => { const o = v.countries.find(c => c.id !== v.myId && c.alive) || v.countries[0]; return islandRect(o.id); }, round: 24, before: show },
+    { title: 'End your year', body: S.lobby?.solo ? 'When you\'re done, press the seal. The four computer rulers play quickly, so the year ends as soon as you press it.' : 'When you\'re done, press the seal. The year ends once <b>everyone</b> is ready. The dots show who is still playing.', el: () => $('readyBtn'), round: 60, before: show },
+    { title: 'Each year', body: '<b>1.</b> Open your island and check food & energy.<br><b>2.</b> Trade for what you\'re short of.<br><b>3.</b> Build, or give to the Crisis Fund.<br><b>4.</b> End the year.<br><br>Press <b>?</b> at the top right to see this again.', before: show },
+  ], () => poke());
+}

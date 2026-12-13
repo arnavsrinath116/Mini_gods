@@ -1,0 +1,19 @@
+{
+  "name": "mini-gods",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Multiplayer environmental strategy game (Game Design final)",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node test/play-test.js",
+    "sim": "node sim/simulate.js"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

@@ -1,0 +1,171 @@
+// Automated multiplayer test: starts the real server, connects 3 players over
+// Socket.IO, plays a full game and checks lobby, secrets, trading, alliances,
+// chat, reconnecting and the end screen. Run: npm test
+import { spawn } from 'child_process';
+import { io } from 'socket.io-client';
+import assert from 'assert/strict';
+
+const PORT = 3999 + Math.floor(Math.random() * 500);
+const URL = `http://localhost:${PORT}`;
+const DATA_FILE = `${(await import('os')).tmpdir()}/eco-test-${PORT}.json`;
+let server;
+async function startServer() {
+  server = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: String(PORT), DATA_FILE }, stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((res, rej) => {
+    server.stdout.on('data', d => { if (String(d).includes('server running')) res(); });
+    server.on('exit', c => rej(new Error('server exited ' + c)));
+  });
+}
+await startServer();
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const emit = (s, ev, data) => new Promise(r => s.emit(ev, data, r));
+let checks = 0;
+const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
+
+function client(name) {
+  const s = io(URL, { transports: ['websocket'], forceNew: true });
+  const c = { s, name, lobby: null, view: null };
+  s.on('room:update', l => { c.lobby = l; });
+  s.on('game:state', v => { c.view = v; });
+  c.act = (type, data = {}) => emit(s, 'game:action', { type, ...data });
+  return c;
+}
+async function until(fn, what, ms = 3000) {
+  const t = Date.now();
+  while (!fn()) { if (Date.now() - t > ms) throw new Error('Timed out waiting for ' + what); await wait(20); }
+}
+
+try {
+  // ---- Lobby ----
+  const A = client('Arnav'), B = client('Bea'), C = client('Cam');
+  await Promise.all([A, B, C].map(c => new Promise(r => c.s.on('connect', r))));
+  const made = await emit(A.s, 'room:create', { name: 'Arnav' });
+  ok(made.ok && /^[A-Z]{4}$/.test(made.code), 'room created with 4-letter code');
+  const code = made.code;
+  ok((await emit(B.s, 'room:join', { code: 'ZZZZ', name: 'Bea' })).error, 'bad code rejected');
+  ok((await emit(B.s, 'room:join', { code, name: 'arnav' })).error, 'duplicate name rejected');
+  const jb = await emit(B.s, 'room:join', { code: code.toLowerCase(), name: 'Bea' });
+  ok(jb.ok, 'B joined (lowercase code)');
+  ok((await emit(B.s, 'room:start', {})).error, 'non-host cannot start');
+  ok((await emit(A.s, 'room:start', {})).error, 'cannot start with 2 players');
+  const jc = await emit(C.s, 'room:join', { code, name: 'Cam' });
+  ok(jc.ok, 'C joined');
+  await until(() => A.lobby?.players.length === 3, 'lobby of 3');
+  ok(A.lobby.hostId === A.lobby.you, 'A is host');
+  ok((await emit(A.s, 'room:start', {})).ok, 'host started game');
+  await until(() => A.view && B.view && C.view, 'game state for all');
+
+  // ---- Secrets ----
+  const [a, b, c] = [A, B, C].map(x => x.view.myId);
+  ok(new Set([a, b, c]).size === 3, 'each player has their own country');
+  ok(A.view.countries[b].gold === undefined && A.view.countries[b].stock === undefined, 'cannot see non-ally gold/stock');
+  ok(A.view.me.gold === 5000, 'start with 5000 gold');
+  ok(new Set([A, B, C].map(x => x.view.me.spec)).size === 3, '3 players get agri, coal, copper (one each)');
+  ok(!JSON.stringify(A.view.countries[b]).includes('contributed'), 'contributions hidden');
+
+  // ---- Trade (gold for specialty, quality revealed) ----
+  const bSpec = B.view.me.spec;
+  const r1 = await A.act('offerTrade', { to: b, give: { gold: 300 }, get: { [bSpec]: 30 } });
+  ok(r1.ok, 'offer sent');
+  ok((await A.act('offerTrade', { to: b, give: { gold: 999999 }, get: {} })).error, 'cannot offer gold you do not have');
+  await until(() => B.view.trades.some(t => t.status === 'pending' && t.to === b), 'B sees offer');
+  const offer = B.view.trades.find(t => t.status === 'pending');
+  const aStockBefore = A.view.me.stock[bSpec];
+  ok((await B.act('respondTrade', { id: offer.id, accept: true })).ok, 'B accepted');
+  await until(() => A.view.me.gold === 4700, 'A paid 300');
+  ok(A.view.me.stock[bSpec] > aStockBefore, 'A received goods');
+  ok(A.view.countries[b].rating !== null, 'seller now has public rating');
+  ok(A.view.news.some(n => n.text.includes('quality')), 'quality revealed on delivery');
+  ok((await B.act('respondTrade', { id: offer.id, accept: true })).error, 'trade cannot be accepted twice');
+
+  // ---- Alliances & chat ----
+  ok((await A.act('chat', { channel: 'public', text: 'hello world' })).ok, 'public chat');
+  ok((await A.act('chat', { channel: [a, c].sort().join('-'), text: 'psst' })).error, 'no private chat without alliance');
+  await A.act('allyRequest', { to: c });
+  await until(() => C.view.allyRequests.some(r => r.from === a), 'C sees ally request');
+  ok(B.view.allyRequests.length === 0, 'B cannot see the A-C request');
+  await C.act('allyRespond', { from: a, accept: true });
+  await until(() => A.view.allies.includes(c), 'A allied with C');
+  ok(A.view.countries[c].gold !== undefined, 'ally sees ally gold');
+  ok(B.view.allies.length === 0 && B.view.countries[a].gold === undefined, 'alliance is secret from B');
+  const key = [a, c].sort((x, y) => x - y).join('-');
+  ok((await C.act('chat', { channel: key, text: 'secret plan' })).ok, 'ally private chat');
+  await until(() => A.view.chats[key]?.length === 1, 'A gets private msg');
+  ok(!B.view.chats[key] && !JSON.stringify(B.view).includes('secret plan'), 'B cannot read private chat');
+  ok(B.view.chats.public.some(m => m.text === 'hello world'), 'B reads public chat');
+
+  // ---- Build, policies, contribute ----
+  ok((await A.act('build', { id: 'schools' })).ok, 'build schools');
+  ok((await A.act('build', { id: 'nuclear' })).error, 'nuclear locked');
+  ok((await A.act('setPolicy', { key: 'env', value: 'strict' })).ok, 'set policy');
+  ok((await A.act('setLandUse', { landUse: { agri: 50, coal: 20, oil: 0, copper: 20 } })).error, 'land use must total 100');
+  ok((await A.act('contribute', { bundle: { gold: 100 } })).ok, 'contribute');
+
+  // ---- Reconnect mid-game ----
+  B.s.disconnect();
+  await until(() => A.lobby.players.find(p => p.name === 'Bea')?.connected === false, 'B shown offline');
+  const B2 = client('Bea');
+  await new Promise(r => B2.s.on('connect', r));
+  const rj = await emit(B2.s, 'room:join', { code, name: 'Bea' });
+  ok(rj.ok, 'B rejoined by name');
+  await until(() => B2.view?.myId === b, 'B got their country back');
+  ok((await emit(client('Zed').s, 'room:join', { code, name: 'Zed' })).error, 'strangers cannot join a started game');
+  const players = [A, B2, C];
+
+  // ---- Server restart mid-game: the game must resume where it was ----
+  const before = { year: A.view.year, gold: A.view.me.gold, allies: A.view.allies.join(), chat: A.view.chats.public.length };
+  server.removeAllListeners('exit');
+  const exited = new Promise(r => server.on('exit', r));
+  server.kill('SIGTERM');
+  await exited;
+  await startServer();
+  for (const p of players) {
+    const tok = { A: made.token, B2: rj.token, C: jc.token }[p === A ? 'A' : p === B2 ? 'B2' : 'C'];
+    await until(() => p.s.connected, 'reconnect after restart', 8000);
+    p.view = null;
+    ok((await emit(p.s, 'room:join', { code, token: tok })).ok, 'rejoined after server restart');
+  }
+  await until(() => players.every(p => p.view), 'state after restart');
+  ok(A.view.year === before.year && A.view.me.gold === before.gold, 'year and gold survived the restart');
+  ok(A.view.allies.join() === before.allies && A.view.chats.public.length === before.chat, 'alliances and chat survived the restart');
+
+  // ---- Play all 30 years with simple, cooperative behaviour ----
+  let year = 1;
+  while (!A.view.over) {
+    for (const p of players) {
+      const m = p.view.me;
+      if (!m.alive) continue;
+      if (m.disaster) await p.act('payDisaster', {});
+      // feed yourself: buy food from the farmer if short
+      const farmer = p.view.countries.find(x => x.alive && x.id !== m.id && (p.view.allies.includes(x.id) || true));
+      if (m.forecast.produced.agri + m.stock.agri < m.forecast.foodNeed && farmer && m.gold > 800) {
+        await p.act('offerTrade', { to: farmer.id, give: { gold: 300 }, get: { agri: 40 } });
+      }
+      for (const u of ['solar', 'transit', 'watertreat', 'clinics', 'hydro', 'roads']) if ((await p.act('build', { id: u })).ok) break;
+      if (m.gold > 3000) await p.act('contribute', { bundle: { gold: Math.floor(m.gold * 0.25) } });
+    }
+    for (const p of players) for (const t of p.view.trades.filter(t => t.to === p.view.myId && t.status === 'pending')) await p.act('respondTrade', { id: t.id, accept: p.view.me.stock.agri > 80 });
+    await wait(30);
+    for (const p of players) if (p.view.me.alive) await p.act('ready', { ready: true });
+    await until(() => A.view.over || A.view.year > year, `year ${year} to end`);
+    year = A.view.year;
+    if (year % 5 === 0 || A.view.over) {
+      console.log(`  year ${String(A.view.year).padStart(2)}  warming ${A.view.warming}  climate ${A.view.climate}  ` +
+        players.map(p => `${p.name}:${p.view.me.alive ? p.view.me.gold + 'g' : '💀'}`).join(' '));
+    }
+  }
+  ok(A.view.result && Array.isArray(A.view.result.reckoning), 'game over with reckoning');
+  ok(A.view.result.reckoning.every(r => typeof r.contributed === 'number'), 'contributions revealed at the end');
+  ok((await A.act('build', { id: 'solar' })).error, 'no actions after game over');
+  console.log(`  result: ${A.view.result.win ? 'WIN' : 'LOSS'}, podium ${A.view.result.ranked.map(id => A.view.countries[id].name).join(', ')}`);
+
+  console.log(`\n✅ All ${checks} checks passed.`);
+  for (const p of [A, C, B2]) p.s.close();
+} catch (e) {
+  console.error('\n❌ Test failed:', e.message);
+  process.exitCode = 1;
+} finally {
+  server.kill();
+  setTimeout(() => process.exit(), 100);
+}

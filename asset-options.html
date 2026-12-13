@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Gods · island art options</title>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg: #0b141a; --card: #111e26; --line: #223540; --text: #e7ecef; --dim: #9fb1ba; --faint: #6f8590; --gold: #e8c77a; --good: #8fd3a8; --warn: #f0b35e; --bad: #ef7d6a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(ellipse at 50% -10%, #1a3340, var(--bg) 60%); color: var(--text); font: 15px/1.55 Inter, system-ui, sans-serif; padding: 40px 24px 80px; }
+  main { max-width: 1180px; margin: 0 auto; }
+  h1 { font: 700 34px/1.1 Cinzel, serif; letter-spacing: .06em; color: var(--gold); margin: 0 0 8px; }
+  .lead { color: var(--dim); max-width: 760px; margin: 0 0 10px; }
+  .need { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 34px; }
+  .need span { font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 22px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; }
+  .shots { display: grid; grid-auto-flow: column; grid-auto-columns: 100%; overflow-x: auto; scroll-snap-type: x mandatory; background: #0a1116; aspect-ratio: 16 / 10; }
+  .shots img { width: 100%; height: 100%; object-fit: contain; scroll-snap-align: start; background: #dfe6ea; }
+  .shots.dark img { background: #0a1116; }
+  .body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .letter { font: 700 22px Cinzel, serif; color: var(--gold); }
+  h2 { margin: 0; font-size: 17px; font-weight: 600; flex: 1; }
+  .lic { font-size: 11px; font-weight: 700; letter-spacing: .08em; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+  .lic.cc0 { background: rgba(143,211,168,.14); color: var(--good); border: 1px solid rgba(143,211,168,.35); }
+  .lic.custom { background: rgba(240,179,94,.12); color: var(--warn); border: 1px solid rgba(240,179,94,.35); }
+  .style { color: var(--dim); font-size: 13.5px; margin: 0; }
+  .covers { display: flex; flex-wrap: wrap; gap: 5px; }
+  .covers span { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: rgba(255,255,255,.05); color: var(--dim); }
+  .covers span.y { color: var(--good); background: rgba(143,211,168,.1); }
+  .covers span.n { color: var(--faint); text-decoration: line-through; }
+  .note { font-size: 13px; color: var(--dim); margin: 0; }
+  .note b { color: var(--text); font-weight: 600; }
+  .link { margin-top: auto; font-size: 13px; }
+  a { color: var(--gold); }
+  .hint { font-size: 11.5px; color: var(--faint); }
+  .pick { margin-top: 40px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: rgba(232,199,122,.05); color: var(--dim); font-size: 14px; }
+  .pick b { color: var(--text); }
+  .blocked { display: grid; place-items: center; text-align: center; padding: 20px; color: var(--dim); font-size: 13px; background: #0d171d; scroll-snap-align: start; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Island art: pick a style</h1>
+  <p class="lead">Free asset packs that could replace the hand-drawn pieces in your island close-up. Every pack below is free; the CC0 ones can be used for anything with no credit needed. Scroll sideways on a picture to see more previews.</p>
+  <div class="need">
+    <span>What the island needs:</span><span>houses / huts</span><span>tall towers</span><span>trees</span><span>crop fields</span><span>coal plant &amp; smoke</span><span>mines &amp; oil pumps</span><span>wind turbines</span><span>solar panels</span><span>nuclear plant</span><span>school / college / university</span><span>clinic / hospital</span><span>water treatment</span><span>dam &amp; port</span><span>ground, coast &amp; water tiles</span>
+  </div>
+
+  <div class="grid">
+
+    <article class="card">
+      <div class="shots"><img src="https://kenney.nl/media/pages/assets/isometric-tiles-landscape/3d2ca98635-1677695068/preview.png" alt="Kenney Isometric Tiles Landscape preview"><img src="https://kenney.nl/media/pages/assets/isometric-tiles-city/7a380d24eb-1677695022/preview.png" alt="Kenney Isometric Tiles City preview"></div>
+      <div class="body">
+        <div class="top"><span class="letter">A</span><h2>Kenney · Isometric Tiles: Landscape + City</h2><span class="lic cc0">CC0</span></div>
+        <p class="style">Clean pre-rendered low-poly blocks, made as a matching pair. 256 pieces in all.</p>
+        <div class="covers"><span class="y">ground &amp; water</span><span class="y">roads</span><span class="y">city buildings</span><span class="y">trees</span><span>fields?</span><span class="n">turbines</span><span class="n">solar</span><span class="n">mines</span></div>
+        <p class="note"><b>Closest to a real city-builder look.</b> Energy and special buildings would still be drawn by the game or made to match.</p>
+        <p class="link"><a href="https://kenney.nl/assets/isometric-tiles-landscape" target="_blank">Landscape</a> · <a href="https://kenney.nl/assets/isometric-tiles-city" target="_blank">City</a></p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="shots"><img src="https://kenney.nl/media/pages/assets/sketch-town/23144dc08b-1677484083/preview.png" alt="Kenney Sketch Town preview"><img src="https://kenney.nl/media/pages/assets/sketch-town/98a86a4e69-1677484087/sample.png" alt="Kenney Sketch Town sample"></div>
+      <div class="body">
+        <div class="top"><span class="letter">B</span><h2>Kenney · Sketch Town</h2><span class="lic cc0">CC0</span></div>
+        <p class="style">Hand-drawn, ink-outlined storybook style. 340 pieces.</p>
+        <div class="covers"><span class="y">houses</span><span class="y">trees</span><span class="y">ground &amp; roads</span><span>water?</span><span class="n">towers</span><span class="n">turbines</span><span class="n">solar</span></div>
+        <p class="note"><b>Most charming and distinctive.</b> Fits "mini gods looking down on a world". Modern buildings are missing, so later ages would need extra art.</p>
+        <p class="link"><a href="https://kenney.nl/assets/sketch-town" target="_blank">kenney.nl/assets/sketch-town</a></p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="shots"><img src="https://kenney.nl/media/pages/assets/isometric-miniature-farm/b7e7fe43e6-1670690278/preview.png" alt="Kenney Isometric Miniature Farm preview"><img src="https://kenney.nl/media/pages/assets/isometric-miniature-farm/a627feea96-1670690281/sample.png" alt="Kenney Isometric Miniature Farm sample"></div>
+      <div class="body">
+        <div class="top"><span class="letter">C</span><h2>Kenney · Isometric Miniature Farm</h2><span class="lic cc0">CC0</span></div>
+        <p class="style">Soft miniature diorama look. 60 pieces: farm tiles, crops, fences, barns.</p>
+        <div class="covers"><span class="y">crop fields</span><span class="y">farm buildings</span><span class="y">trees</span><span class="n">city</span><span class="n">energy</span></div>
+        <p class="note"><b>An add-on, not a full set.</b> Great for the farmland if you pick A or D.</p>
+        <p class="link"><a href="https://kenney.nl/assets/isometric-miniature-farm" target="_blank">kenney.nl/assets/isometric-miniature-farm</a></p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="shots"><img src="https://kenney.nl/media/pages/assets/city-kit-suburban/a695035b5e-1745479397/preview.png" alt="Kenney City Kit Suburban"><img src="https://kenney.nl/media/pages/assets/city-kit-commercial/f9afc81822-1747481468/preview.png" alt="Kenney City Kit Commercial"><img src="https://kenney.nl/media/pages/assets/city-kit-industrial/aeeccdf3ee-1788171811/preview.png" alt="Kenney City Kit Industrial"><img src="https://kenney.nl/media/pages/assets/nature-kit/2d81fc716e-1677698893/preview.png" alt="Kenney Nature Kit"></div>
+      <div class="body">
+        <div class="top"><span class="letter">D</span><h2>Kenney · 3D City Kits + Nature Kit, rendered for the game</h2><span class="lic cc0">CC0</span></div>
+        <p class="style">3D low-poly models (houses, skyscrapers, factories, 330 nature pieces), which I'd render in Blender at the island's exact angle and size.</p>
+        <div class="covers"><span class="y">houses</span><span class="y">towers</span><span class="y">factories</span><span class="y">trees &amp; rocks</span><span>turbines?</span><span>solar?</span></div>
+        <p class="note"><b>Most complete and perfectly matched to the view</b>, one consistent style from huts to skyscrapers. More work: every piece gets rendered for the game.</p>
+        <p class="link"><a href="https://kenney.nl/assets/city-kit-suburban" target="_blank">Suburban</a> · <a href="https://kenney.nl/assets/city-kit-commercial" target="_blank">Commercial</a> · <a href="https://kenney.nl/assets/city-kit-industrial" target="_blank">Industrial</a> · <a href="https://kenney.nl/assets/nature-kit" target="_blank">Nature</a></p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="shots"><img src="https://img.itch.zone/aW1nLzcxOTc5NTUucG5n/original/9qLpYi.png" alt="Isometric Medieval Pack"><img src="https://img.itch.zone/aW1hZ2UvMTIzNDM0MC83NjU2ODQ5LnBuZw==/original/96L59d.png" alt="Isometric Medieval Pack walled town"></div>
+      <div class="body">
+        <div class="top"><span class="letter">E</span><h2>Artyom Zagorskiy · Isometric Medieval Pack</h2><span class="lic cc0">CC0</span></div>
+        <p class="style">Cute flat vector style, 269 tiles: houses in 4 colours, mill, wheat &amp; corn, castle towers, rivers, roads.</p>
+        <div class="covers"><span class="y">houses</span><span class="y">trees</span><span class="y">crops</span><span class="y">roads &amp; rivers</span><span class="n">modern towers</span><span class="n">energy</span></div>
+        <p class="note"><b>Lovely for the early ages</b> (Age of Smoke, Awakening). Has no modern buildings for later ones.</p>
+        <p class="link"><a href="https://artyom-zagorskiy.itch.io/isometric-medieval-pack" target="_blank">itch.io page</a></p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="shots dark"><img src="https://img.itch.zone/aW1hZ2UvMTMwNDk1OC83NTkwNzQ5LnBuZw==/original/Ht63dX.png" alt="Free Isometric City Builder voxel"><img src="https://img.itch.zone/aW1hZ2UvMTMwNDk1OC83NTkwNzUyLnBuZw==/original/dK7dwV.png" alt="Free Isometric City Builder voxel 2"></div>
+      <div class="body">
+        <div class="top"><span class="letter">F</span><h2>PabloGameDev · Free Isometric City Builder</h2><span class="lic custom">Free · no resharing</span></div>
+        <p class="style">Chunky voxel style: 20 buildings, trees, rocks and bushes, plus a sample map.</p>
+        <div class="covers"><span class="y">buildings</span><span class="y">trees</span><span class="n">fields</span><span class="n">water</span><span class="n">energy</span></div>
+        <p class="note"><b>Fun, blocky look.</b> Free for games, but the files can't be shared on their own.</p>
+        <p class="link"><a href="https://pablogamedev.itch.io/isometric-voxel-city-builder" target="_blank">itch.io page</a></p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="shots"><img src="https://img.itch.zone/aW1nLzE4MTYyNzc0LnBuZw==/original/XVZnhc.png" alt="Penzilla Free City Builder"><img src="https://img.itch.zone/aW1nLzE4MTYyOTA0LnBuZw==/original/94q6yH.png" alt="Penzilla Free City Builder 2"></div>
+      <div class="body">
+        <div class="top"><span class="letter">G</span><h2>Penzilla · Free City Builder</h2><span class="lic custom">Free · own licence</span></div>
+        <p class="style">Polished hand-painted 2D, 50 items (buildings, decor, tiles). Big 512×292 tiles.</p>
+        <div class="covers"><span class="y">buildings</span><span class="y">decor</span><span class="y">tiles</span><span>trees?</span><span class="n">energy</span></div>
+        <p class="note"><b>The most detailed art here</b>, but the free set is small. Licence is in a PDF I'd read before using it.</p>
+        <p class="link"><a href="https://penzilla.itch.io/free-city-builder" target="_blank">itch.io page</a></p>
+      </div>
+    </article>
+
+  </div>
+
+  <div class="pick">
+    <b>Gap in every pack:</b> wind turbines, solar panels, nuclear, coal plant, oil pumps and mines. Whichever you pick, those would be made to match that style: drawn in code like now, or rendered in Blender for option D.<br><br>
+    <b>To choose:</b> tell me the letter (or a mix, e.g. "A + C").
+  </div>
+</main>
+<script>
+  // a site that refuses to show its preview outside its own page gets a link to that page instead
+  for (const img of document.images) img.addEventListener('error', () => {
+    const link = img.closest('.card').querySelector('.link a');
+    const box = document.createElement('div');
+    box.className = 'blocked';
+    box.innerHTML = `<div>This preview only shows on the pack's own page.<br><a href="${link.href}" target="_blank">Open ${img.alt.replace(/ preview| sample/, '')} ↗</a></div>`;
+    img.replaceWith(box);
+  });
+</script>
+</body>
+</html>
