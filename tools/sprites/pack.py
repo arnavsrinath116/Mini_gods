@@ -1,9 +1,11 @@
 # Packs the renders into one sheet per look, plus atlas.json saying where each piece is.
 #   python3 tools/sprites/pack.py tools/sprites/out public/img/island
+#   python3 tools/sprites/pack.py tools/sprites/out-top public/img/island top-     (the world map's top-down set)
 import sys, os, json
 from PIL import Image, ImageFilter
 
 src, dst = sys.argv[1], sys.argv[2]
+PREFIX = sys.argv[3] if len(sys.argv) > 3 else ''
 os.makedirs(dst, exist_ok=True)
 meta = json.load(open(os.path.join(src, 'meta-dirty-good-verygood.json')))
 # pieces re-rendered on their own (--only) replace the full run's
@@ -37,8 +39,8 @@ for look, pieces in meta['looks'].items():
         e.update(x=x, y=y, w=im.width, h=im.height); x += im.width + PAD; shelf = max(shelf, im.height)
     sheet = Image.new('RGBA', (WIDTH, y + shelf), (0, 0, 0, 0))
     for key, im, e in cut: sheet.paste(im, (e['x'], e['y']))
-    sheet.save(os.path.join(dst, look + '.webp'), 'WEBP', quality=90, alpha_quality=100, method=6)
+    sheet.save(os.path.join(dst, PREFIX + look + '.webp'), 'WEBP', quality=90, alpha_quality=100, method=6)
     atlas['looks'][look] = {key: e for key, im, e in cut}
-    print(look, sheet.size, os.path.getsize(os.path.join(dst, look + '.webp')) // 1024, 'KB')
+    print(look, sheet.size, os.path.getsize(os.path.join(dst, PREFIX + look + '.webp')) // 1024, 'KB')
 
-json.dump(atlas, open(os.path.join(dst, 'atlas.json'), 'w'), separators=(',', ':'))
+json.dump(atlas, open(os.path.join(dst, ('atlas-' + PREFIX.rstrip('-') if PREFIX else 'atlas') + '.json'), 'w'), separators=(',', ':'))

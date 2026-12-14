@@ -22,6 +22,7 @@ export const RULES = {
   runoff: 0.015,                 // dirty land washes into the water: per point of land below 50
   seaMix: 0.08,                  // the sea is shared: water drifts this share toward the world's average
   goodLiving: 60,
+  unlimited: 1000000,             // solo: the human's gold and every good are topped up to this
 
   // Gold income & costs
   fixedIncome: 200,

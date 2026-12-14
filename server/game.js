@@ -80,6 +80,17 @@ export class Game {
     this.result = null;
     this.rollWeather();
     this.addNews(null, `Year 1 begins. Global Warming is at ${this.warming}, Climate Change at ${this.climate}. Every country runs on coal and its people live in polluted conditions. Save the planet within ${years} years, or everyone loses.`, 'year');
+    // solo: the human player never runs out of gold or goods
+    for (const id of settings.unlimited || []) { const c = this.countryOf(id); if (c) c.unlimited = true; }
+    this.refill();
+  }
+
+  /** Top up anyone with unlimited gold and goods. */
+  refill() {
+    for (const c of this.countries) if (c.unlimited && c.alive) {
+      c.gold = Math.max(c.gold, R.unlimited);
+      for (const r of RES) c.stock[r] = Math.max(c.stock[r], R.unlimited);
+    }
   }
 
   // ---------- helpers ----------
@@ -173,7 +184,7 @@ export class Game {
     if (needAlive && !c.alive) return { error: 'Your country has collapsed. You can still chat.' };
     const fn = this['do_' + a.type];
     if (!fn) return { error: 'Unknown action.' };
-    try { return fn.call(this, c, a) || { ok: true }; }
+    try { const res = fn.call(this, c, a) || { ok: true }; this.refill(); return res; }
     catch (e) { console.error(e); return { error: 'Something went wrong.' }; }
   }
 
@@ -325,7 +336,7 @@ export class Game {
     c.ready = !!ready;
     if (this.alive().every(x => x.ready)) this.resolveYear();
   }
-  forceEndYear() { if (!this.over) this.resolveYear(); }
+  forceEndYear() { if (!this.over) { this.resolveYear(); this.refill(); } }
 
   // ---------- bundle helpers ----------
   cleanBundle(b, allowEmpty = false) {
@@ -577,7 +588,7 @@ export class Game {
       ready: c.ready,
     });
     const full = c => ({
-      ...pub(c), spec: c.spec, gold: Math.floor(c.gold), stock: Object.fromEntries(RES.map(r => [r, Math.floor(c.stock[r])])),
+      ...pub(c), spec: c.spec, unlimited: !!c.unlimited, gold: Math.floor(c.gold), stock: Object.fromEntries(RES.map(r => [r, Math.floor(c.stock[r])])),
       reserves: Object.fromEntries(['coal', 'oil', 'copper'].map(r => [r, Math.floor(c.reserves[r])])),
       env: c.env, upgrades: c.upgrades,
     });

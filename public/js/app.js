@@ -1,9 +1,9 @@
 // Mini Gods client. The world map is the whole screen; everything else appears on demand.
 import { generateMap } from '/shared/mapgen.js';
-import { paintMap, drawMap, countryAt } from '/js/maprender.js';
+import { paintMap, drawMap } from '/js/maprender.js';
 import { RES, RES_NAMES, RULES, UPGRADES, POLICIES } from '/shared/rules.js';
 import { icon } from '/js/icons.js';
-import { IslandView, civProgress, townLook } from '/js/island.js';
+import { IslandView, WorldView, civProgress, townLook } from '/js/island.js';
 import { Tour } from '/js/tutorial.js';
 
 // ---------- helpers ----------
@@ -167,39 +167,39 @@ $('leaveBtn').onclick = () => socket.emit('room:leave', {}, () => { clearSession
 
 // ---------- game setup ----------
 const iso = new IslandView($('iso'));
+const world = new WorldView($('world'));
+world.onCamera = () => { if (S.view) renderMarkers(); if (S.card != null) placeCard(); };
 const tour = new Tour($('tour'));
 
 function setupGame() {
   const v = S.view;
   S.map = generateMap({ seed: v.seed, players: v.players });
-  S.painted = paintMap(S.map);
-  const d = S.painted.img.data, o = (Math.floor(S.map.height / 2) * S.map.width + 2) * 4;
-  document.documentElement.style.setProperty('--sea', `rgb(${d[o]},${d[o + 1]},${d[o + 2]})`);
+  document.documentElement.style.setProperty('--sea', 'rgb(46, 99, 122)');
   S.seenNews = S.toastedNews = Math.max(0, ...v.news.map(n => n.id));
   S.endClosed = false; S.card = null;
   document.body.classList.add('idle');
   buildStatic();
   layoutStage();
+  world.setWorld(S.map, v.myId);
+  world.start();
   if (v.myId != null) iso.setShape(S.map, v.myId);
   const key = `mg.tour.${v.seed}.${v.myId}`;
   if (v.me && !v.over && !localStorage.getItem(key)) loading.hidden().then(() => setTimeout(() => { if (!tour.active) startTour(); localStorage.setItem(key, '1'); }, 900));
 }
 
+// the world fills the whole screen; the world view frames every country in it
 function layoutStage() {
   if (!S.map) return;
-  const vw = innerWidth, vh = innerHeight, mw = S.map.width, mh = S.map.height;
-  const fit = Math.min(vw / mw, vh / mh), cover = Math.max(vw / mw, vh / mh);
-  const s = Math.min(cover, fit * 1.04);
-  const w = mw * s, h = mh * s, l = (vw - w) / 2, t = (vh - h) / 2;
-  for (const el of [$('world'), $('markers')]) Object.assign(el.style, { left: l + 'px', top: t + 'px', width: w + 'px', height: h + 'px' });
-  S.stage = { l, t, s };
   if (S.card != null) placeCard();
 }
 addEventListener('resize', layoutStage);
-const toScreen = (x, y) => [S.stage.l + x * S.stage.s, S.stage.t + y * S.stage.s];
+const toScreen = (x, y) => world.mapToScreen(x, y);
 function islandRect(id) {
-  const b = S.map.countries[id].bbox, [x0, y0] = toScreen(b.x0, b.y0), [x1, y1] = toScreen(b.x1, b.y1);
-  return { left: x0, top: y0, width: x1 - x0, height: y1 - y0, right: x1, bottom: y1 };
+  const b = S.map.countries[id].bbox;
+  const pts = [[b.x0, b.y0], [b.x1, b.y0], [b.x0, b.y1], [b.x1, b.y1]].map(([x, y]) => toScreen(x, y));
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const left = Math.min(...xs), top = Math.min(...ys), right = Math.max(...xs), bottom = Math.max(...ys);
+  return { left, top, width: right - left, height: bottom - top, right, bottom };
 }
 
 // ---------- idle: the interface fades away when you stop moving ----------
@@ -237,11 +237,11 @@ function buildStatic() {
   ].map(([k, ic, label, badge]) => `<button data-open="${k}" title="${label}">${icon(ic)}<span>${label}</span>${badge ? `<i class="badge" id="${badge}"></i>` : ''}</button>`).join('');
 
   // map
-  const world = $('world');
-  const at = e => { const r = world.getBoundingClientRect(); return countryAt(S.painted, (e.clientX - r.left) * S.map.width / r.width, (e.clientY - r.top) * S.map.height / r.height); };
-  world.addEventListener('mousemove', e => {
-    const id = at(e);
-    world.classList.toggle('pointer', id >= 0);
+  const wc = $('world');
+  const at = e => { const r = wc.getBoundingClientRect(); return world.countryAt(e.clientX - r.left, e.clientY - r.top); };
+  wc.addEventListener('mousemove', e => {
+    const id = world.drag ? -1 : at(e);
+    wc.classList.toggle('pointer', id >= 0);
     const tip = $('hoverTip');
     if (id >= 0) {
       const c = country(id);
@@ -251,8 +251,9 @@ function buildStatic() {
     } else tip.classList.remove('on');
     if (id !== S.hover) { S.hover = id; renderMap(); }
   });
-  world.addEventListener('mouseleave', () => { S.hover = -1; $('hoverTip').classList.remove('on'); renderMap(); });
-  world.addEventListener('click', e => {
+  wc.addEventListener('mouseleave', () => { S.hover = -1; $('hoverTip').classList.remove('on'); renderMap(); });
+  wc.addEventListener('click', e => {
+    if (world.dragged) return;
     const id = at(e);
     $('hoverTip').classList.remove('on');
     if (id >= 0 && id === S.view.myId) openIsland();
@@ -422,28 +423,46 @@ function placeCard() {
 }
 
 // ---------- island close-up ----------
+// the world camera flies down onto your island, then the close-up grows out of it; closing flies back out
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function isleBox() {
+  // where the close-up's stage sits: left of the side panel on a wide screen, the top part on a narrow one
+  const W = innerWidth, H = innerHeight;
+  return W > 1000 ? { x: 16, y: 86, w: W - 452 - 16, h: H - 86 - 66 } : { x: 16, y: 70, w: W - 32, h: H * 0.46 - 70 };
+}
 function openIsland() {
-  if (!me()) return;
+  if (!me() || S.island) return;
   if (S.drawer) closeDrawer();
   closeCard();
   S.island = true;
-  document.body.classList.add('island-open');
-  const el = $('island');
-  const c = S.map.countries[S.view.myId], [x, y] = toScreen(c.label.x, c.label.y);
-  el.style.transformOrigin = `${x}px ${y}px`;
-  el.classList.remove('hidden', 'closing');
-  iso.setShape(S.map, S.view.myId);
+  S.worldCam = { ...world.cam };
+  document.body.classList.add('island-flying');
+  const id = S.view.myId, box = isleBox();
+  iso.setShape(S.map, id);
   renderIsland();
-  iso.start();
-  renderDock();
+  const show = () => {
+    document.body.classList.remove('island-flying');
+    if (!S.island) return;
+    document.body.classList.add('island-open');
+    const el = $('island');
+    el.style.transformOrigin = `${box.x + box.w / 2}px ${box.y + box.h / 2}px`;
+    el.classList.remove('hidden', 'closing');
+    iso.start();
+    setTimeout(() => { if (S.island) world.stop(); }, 500);
+    renderDock();
+  };
+  if (reduceMotion()) show(); else world.flyTo(world.camFor(id, box), 700).then(show);
 }
 function closeIsland() {
   if (!S.island) return;
   S.island = false;
   document.body.classList.remove('island-open');
   const el = $('island');
+  world.start();
   el.classList.add('closing');
   setTimeout(() => { if (!S.island) { el.classList.add('hidden'); el.classList.remove('closing'); iso.stop(); } }, 280);
+  if (S.worldCam && !reduceMotion()) world.flyTo(S.worldCam, 650);
+  else if (S.worldCam) { world.cam = S.worldCam; world.changed(); }
   renderDock(); poke();
 }
 
@@ -466,7 +485,7 @@ function yearCard(prev) {
 
 // ---------- rendering ----------
 function renderGame() {
-  if (!S.view || !S.painted) return;
+  if (!S.view || !S.map) return;
   const v = S.view, m = me();
   document.body.classList.toggle('dead', !!m && !m.alive);
   renderMap(); renderMarkers(); renderHud(); renderDock();
@@ -479,21 +498,29 @@ function renderGame() {
   renderEnding();
 }
 
+/** What both island views draw: your island in full, your allies' towns, and who has fallen. */
+function viewState() {
+  const v = S.view, m = me();
+  const allyInfo = Object.fromEntries(v.countries.filter(c => v.allies.includes(c.id) && c.alive)
+    .map(c => [c.id, { pop: c.pop, built: c.upgrades?.length || 0, land: Math.round(c.env?.land ?? 50), living: c.living }]));
+  const dead = v.countries.filter(c => !c.alive).map(c => c.id);
+  if (!m) return { allies: [], allyInfo: {}, dead, living: 50, litter: 0, litterWater: 0, pop: 0, popCap: 1, env: { air: 60, land: 60, water: 60 }, landUse: { agri: 50, coal: 20, oil: 15, copper: 15 }, upgrades: [], cleanShare: 0, alive: true, disaster: null, emissions: 0, civ: 0 };
+  const civ = civProgress(m);
+  return { allies: v.allies, allyInfo, dead, living: m.living, litter: m.envFactors?.litterLand || 0, litterWater: m.envFactors?.litterWater || 0, pop: m.pop, popCap: m.popCap, env: m.env, landUse: m.landUse, spec: m.spec, upgrades: m.upgrades, cleanShare: civ.clean, alive: m.alive, disaster: m.disaster ? { type: m.disaster.type } : null, emissions: m.emissions, civ: civ.value };
+}
 function renderMap() {
-  const v = S.view; if (!v || !S.painted) return;
+  const v = S.view; if (!v || !S.map) return;
   const haze = {};
   for (const c of v.countries) if (c.alive) haze[c.id] = clamp((c.emissions - 15) / 70, 0, 1);
-  drawMap($('world'), S.painted, {
-    highlight: S.hover >= 0 ? S.hover : (S.card ?? -1), mine: v.myId ?? -1, allies: v.allies,
-    dead: v.countries.filter(c => !c.alive).map(c => c.id), haze,
-  });
+  world.setState(viewState());
+  world.setMarks({ hover: S.hover >= 0 ? S.hover : (S.card ?? -1), mine: v.myId ?? -1, allies: v.allies, dead: v.countries.filter(c => !c.alive).map(c => c.id), haze });
 }
 function renderMarkers() {
   const v = S.view;
   $('markers').innerHTML = v.countries.map(c => {
-    const L = S.map.countries[c.id].label, x = L.x / S.map.width * 100, y = L.y / S.map.height * 100;
-    if (!c.alive) return `<div class="marker dead" style="left:${x}%;top:calc(${y}% - 30px)">${icon('skull')}</div>`;
-    if (c.disaster) return `<div class="marker disaster ${c.disaster.collapse ? 'collapse' : ''}" style="left:${x}%;top:calc(${y}% - 34px)" title="${esc(c.disaster.name)}">${icon(c.disaster.collapse ? 'fire' : 'alert')}</div>`;
+    const L = S.map.countries[c.id].label, [x, y] = toScreen(L.x, L.y);
+    if (!c.alive) return `<div class="marker dead" style="left:${x}px;top:${y - 58}px">${icon('skull')}</div>`;
+    if (c.disaster) return `<div class="marker disaster ${c.disaster.collapse ? 'collapse' : ''}" style="left:${x}px;top:${y - 62}px" title="${esc(c.disaster.name)}">${icon(c.disaster.collapse ? 'fire' : 'alert')}</div>`;
     return '';
   }).join('');
 }
@@ -506,8 +533,10 @@ function gauge(label, ic, value, target, emergency) {
 function renderHud() {
   const v = S.view, m = me();
   $('treasury').classList.toggle('hidden', !m);
-  if (m) $('treasury').innerHTML = $('isleRes').innerHTML = `<span class="res gold-r" title="Gold: your only money">${icon('gold')}${fmt(m.gold)}</span>`
-    + RES.map(r => `<span class="res ${r === m.spec ? 'spec' : ''}" title="${RES_NAMES[r]}${r === m.spec ? ' (your specialty)' : ''}">${icon(r)}${fmt(m.stock[r])}</span>`).join('');
+  // solo: unlimited gold and goods show as ∞
+  const amt = n => m.unlimited ? '∞' : fmt(n), unl = m?.unlimited ? ' · unlimited in single player' : '';
+  if (m) $('treasury').innerHTML = $('isleRes').innerHTML = `<span class="res gold-r" title="Gold: your only money${unl}">${icon('gold')}${amt(m.gold)}</span>`
+    + RES.map(r => `<span class="res ${r === m.spec ? 'spec' : ''}" title="${RES_NAMES[r]}${r === m.spec ? ' (your specialty)' : ''}${unl}">${icon(r)}${amt(m.stock[r])}</span>`).join('');
   $('sky').innerHTML = `<div class="year"><div class="n">${v.over ? 'Fin' : 'Year ' + v.year}</div><div class="of">of ${v.years}</div></div>`
     + gauge('Warming', 'thermo', v.warming, v.targets.warming, v.targets.emergencyAt)
     + gauge('Climate', 'storm', v.climate, v.targets.climate, 100)
@@ -588,9 +617,7 @@ function renderIsland() {
   const v = S.view, m = me(); if (!m) return;
   const civ = civProgress(m);
   skyTint(m, civ.clean);
-  const allyInfo = Object.fromEntries(v.countries.filter(c => v.allies.includes(c.id) && c.alive)
-    .map(c => [c.id, { pop: c.pop, built: c.upgrades?.length || 0, land: Math.round(c.env?.land ?? 50), living: c.living }]));
-  iso.setState({ allies: v.allies, allyInfo, living: m.living, litter: m.envFactors?.litterLand || 0, litterWater: m.envFactors?.litterWater || 0, pop: m.pop, popCap: m.popCap, env: m.env, landUse: m.landUse, spec: m.spec, upgrades: m.upgrades, cleanShare: civ.clean, alive: m.alive, disaster: m.disaster ? { type: m.disaster.type } : null, emissions: m.emissions, civ: civ.value });
+  iso.setState(viewState());
   $('isleName').textContent = m.name;
   $('isleSub').innerHTML = `Ruled by ${esc(m.playerName)} · Specialty <b class="gold-t">${SPEC_TEXT[m.spec]}</b> · ${m.baseQuality} quality`;
   const span = Math.max(1, civ.to - civ.from);

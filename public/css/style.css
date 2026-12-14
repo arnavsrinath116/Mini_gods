@@ -100,8 +100,10 @@ body.in-game #bg, body.in-game .veil { opacity: 0; pointer-events: none; animati
 /* ---------- game stage ---------- */
 #game { position: fixed; inset: 0; }
 #stage { position: fixed; inset: 0; background: var(--sea); }
-#world, #markers { position: absolute; }
-#world { cursor: default; transition: filter .6s; }
+/* the world fills the screen at any shape; it pans and zooms inside */
+#world, #markers { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+#world { cursor: grab; transition: filter .6s; background: var(--sea, #2e637a); touch-action: none; }
+#world.grabbing { cursor: grabbing; }
 #world.pointer { cursor: pointer; }
 body.dead #world { filter: grayscale(.6) brightness(.85); }
 #markers { pointer-events: none; }
@@ -280,10 +282,14 @@ body.drawer-open .hud-tr { opacity: 0; pointer-events: none; }
 .mini-stats .v { font-size: 17px; font-weight: 600; }
 
 /* ---------- island close-up ---------- */
-.island { position: fixed; inset: 0; z-index: 25; display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; background: radial-gradient(ellipse at 35% 45%, #1d3a48 0%, #0d1b23 60%, #071016 100%); animation: zoomIn .55s var(--ease); }
+.island { position: fixed; inset: 0; z-index: 25; display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; background: radial-gradient(ellipse at 35% 45%, #1d3a48 0%, #0d1b23 60%, #071016 100%); animation: zoomIn .4s var(--ease); }
 .island.closing { animation: zoomOut .3s var(--ease) forwards; }
-@keyframes zoomIn { from { opacity: 0; transform: scale(.55); } to { opacity: 1; transform: none; } }
-@keyframes zoomOut { to { opacity: 0; transform: scale(.7); } }
+/* the world camera has already flown down onto the island, so the close-up only settles in over it */
+@keyframes zoomIn { from { opacity: 0; transform: scale(.88); } to { opacity: 1; transform: none; } }
+@keyframes zoomOut { to { opacity: 0; transform: scale(.88); } }
+/* while the camera flies in, the map's chrome steps aside */
+body.island-flying #markers, body.island-flying .hud-tl, body.island-flying .hud-top, body.island-flying .hud-tr, body.island-flying .hud-br, body.island-flying .dock { opacity: 0; pointer-events: none; transition: opacity .25s; }
+body.island-flying #world { pointer-events: none; }
 .island-stage { position: relative; display: grid; place-items: center; min-height: 0; overflow: hidden; padding: 70px 0 50px; }
 /* the close-up fills the whole stage: the sea and the islands around yours run past every edge */
 #iso { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }

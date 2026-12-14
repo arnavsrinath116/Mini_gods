@@ -171,7 +171,7 @@ io.on('connection', socket => {
       room.solo = true;
       BOT_PROFILES.forEach((b, i) => room.players.push({ id: 'bot-' + i, token: crypto.randomUUID(), name: b.name, bot: true, profile: i, connected: true }));
       room.players.sort(() => Math.random() - 0.5);
-      room.game = new Game(room.players.map(p => ({ id: p.id, name: p.name })), room.settings);
+      room.game = new Game(room.players.map(p => ({ id: p.id, name: p.name })), { ...room.settings, unlimited: [player.id] });
       console.log(`[${code}] solo game started for ${name} (map seed ${room.game.seed})`);
     }
     rooms.set(code, room);

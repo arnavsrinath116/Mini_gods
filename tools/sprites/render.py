@@ -11,6 +11,9 @@ rest = argv[2:]
 ONLY = None
 if '--only' in rest:
     i = rest.index('--only'); ONLY = set(rest[i + 1].split(',')); rest = rest[:i] + rest[i + 2:]
+# --top: straight down, for the world map (a tile is TOP_PX square); otherwise the close-up's 2:1 view
+TOP = '--top' in rest
+rest = [a for a in rest if a != '--top']
 LOOKS = rest or ['dirty', 'good', 'verygood']
 
 SS = 4                                  # sprite pixels per island pixel
@@ -18,6 +21,8 @@ TILE_PX = 30 * SS                       # a tile's diamond is this wide
 PPU = TILE_PX / math.sqrt(2)            # pixels per Blender unit, across the screen
 W, H = 256, 512                         # every render; the tile centre sits at (W/2, AY)
 AY = 448
+TOP_PX = 64                             # top view: one tile is this many pixels square
+if TOP: W, H, AY = 192, 192, 96
 
 SUB = 'kenney_city-kit-suburban_20/Models/GLB format/'
 COM = 'kenney_city-kit-commercial_2.1/Models/GLB format/'
@@ -105,17 +110,22 @@ def reset(look):
     sc.render.image_settings.file_format = 'PNG'; sc.render.image_settings.color_mode = 'RGBA'
     cam = bpy.data.objects.new('cam', bpy.data.cameras.new('cam'))
     sc.collection.objects.link(cam); sc.camera = cam
-    cam.data.type = 'ORTHO'; cam.data.ortho_scale = H / PPU; cam.data.sensor_fit = 'VERTICAL'
-    cam.rotation_euler = Euler((math.radians(60), 0, math.radians(45)))
-    cam.location = cam.rotation_euler.to_matrix() @ Vector((0, 0, 30))
-    cam.data.shift_y = (AY - H / 2) / H; cam.data.clip_end = 100
+    cam.data.type = 'ORTHO'; cam.data.sensor_fit = 'VERTICAL'; cam.data.clip_end = 100
+    if TOP:
+        cam.data.ortho_scale = H / TOP_PX; cam.rotation_euler = Euler((0, 0, 0)); cam.location = (0, 0, 30)
+    else:
+        cam.data.ortho_scale = H / PPU
+        cam.rotation_euler = Euler((math.radians(60), 0, math.radians(45)))
+        cam.location = cam.rotation_euler.to_matrix() @ Vector((0, 0, 30))
+        cam.data.shift_y = (AY - H / 2) / H
     sun = bpy.data.objects.new('sun', bpy.data.lights.new('sun', 'SUN'))
     sc.collection.objects.link(sun)
     sun.data.energy = LOOK[look]['sun']; sun.data.angle = math.radians(6)
-    sun.rotation_euler = Vector((-0.35, 0.75, -1.0)).to_track_quat('-Z', 'Y').to_euler()
+    # from the top the sun stands high in the north-west, so every piece casts a short shadow to the south-east
+    sun.rotation_euler = (Vector((0.3, -0.36, -1.0)) if TOP else Vector((-0.35, 0.75, -1.0))).to_track_quat('-Z', 'Y').to_euler()
     w = bpy.data.worlds.new('w'); sc.world = w; w.use_nodes = True
     bg = w.node_tree.nodes['Background']; bg.inputs[0].default_value = LOOK[look]['sky']; bg.inputs[1].default_value = 0.9
-    bpy.ops.mesh.primitive_plane_add(size=1.5); ground = bpy.context.active_object
+    bpy.ops.mesh.primitive_plane_add(size=3 if TOP else 1.5); ground = bpy.context.active_object
     ground.is_shadow_catcher = True
     return sc, cam
 
@@ -169,6 +179,7 @@ def make(kind):
             leg = add_mesh('primitive_cylinder_add', dark, radius=0.014, depth=0.4, location=(dx / 2, 0, 0.19))
             leg.rotation_euler = (0, -math.atan2(dx, 0.38) * 0.5, 0); made.append(leg)
         made.append(add_mesh('primitive_cube_add', dark, size=1, location=(0.17, 0, 0.08), scale=(0.08, 0.1, 0.1)))
+        if TOP: made.append(add_mesh('primitive_cube_add', dark, size=1, location=(0, 0, 0.4), scale=(0.36, 0.035, 0.03)))   # the beam, which the close-up animates
     return made
 
 
@@ -180,7 +191,7 @@ def load(part, look):
         before = set(bpy.data.objects)
         bpy.ops.import_scene.gltf(filepath=os.path.join(SRC, f))
         objs = [o for o in bpy.data.objects if o not in before]
-    if part.get('drop'):
+    if part.get('drop') and not TOP:   # from above the blades stay on: they can't spin in a top view
         for o in [o for o in objs if o.name.startswith(part['drop'])]:
             hub_local = o.matrix_world.translation.copy()
             bpy.data.objects.remove(o); objs.remove(o)
@@ -191,7 +202,7 @@ def load(part, look):
     holder.rotation_euler = (0, 0, math.radians(part['turn']))
     holder.location = part['at']
     bpy.context.view_layer.update()
-    if part.get('drop'): part['_hub'] = holder.matrix_world @ hub_local
+    if part.get('drop') and not TOP: part['_hub'] = holder.matrix_world @ hub_local
     if part.get('tex'):
         pack, name = part['tex'].split('/')
         img = bpy.data.images.load(os.path.join(SRC, TEX[pack], name + '.png'), check_existing=True)
@@ -297,7 +308,7 @@ def render(key, look):
             else:
                 for o in make('dome'):
                     o.data.materials[0] = mat('gold', srgb(226, 186, 96), 0.3, 0.7); o.scale = (0.14,) * 3; o.location = (0, 0, zmax)
-    if key == 'mine-oil': meta['pivot'] = px(sc, cam, Vector((-0.05, 0, 0.4)))
+    if key == 'mine-oil' and not TOP: meta['pivot'] = px(sc, cam, Vector((-0.05, 0, 0.4)))
     grade(look)
     os.makedirs(os.path.join(OUT, look), exist_ok=True)
     sc.render.filepath = os.path.join(OUT, look, key + '.png')
@@ -312,4 +323,4 @@ for look in LOOKS:
         metas.setdefault(look, {})[key] = render(key, look)
         print('rendered', look, key, metas[look][key], flush=True)
 with open(os.path.join(OUT, 'meta-' + '-'.join(LOOKS) + ('-part' if ONLY else '') + '.json'), 'w') as f:
-    json.dump({'ss': SS, 'w': W, 'h': H, 'ax': W / 2, 'ay': AY, 'looks': metas}, f)
+    json.dump({'ss': TOP_PX / 16 if TOP else SS, 'w': W, 'h': H, 'ax': W / 2, 'ay': AY, 'looks': metas}, f)
