@@ -626,3 +626,9 @@ body.island-open #markers .pin { display: none; }
 .lobby-settings { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .lobby-settings .seg button { white-space: nowrap; }
 .lobby-settings .timer-seg { margin-top: 0; }
+
+/* ---------- the sky swoop: clouds between the world map and the close-up (js/skyswoop.js) ---------- */
+.sky { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 45; pointer-events: none; display: none; }
+.sky.on { display: block; }
+/* the close-up is swapped in behind full cloud cover, so it appears at once: the clouds are the transition */
+.island .island-stage, .island.leaving .island-stage { transition: none; transform: none; }

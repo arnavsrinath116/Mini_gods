@@ -3,8 +3,11 @@
 // houses (population), farms and mines (land use), upgrade buildings, smog (air quality),
 // water colour (water quality), smoke from chimneys and spinning wind turbines.
 import { mulberry32, hashSeed } from '/shared/mapgen.js';
+import { zoneIsland, roadLinks, D } from '/js/zoning.js';
+import { CityLife } from '/js/citylife.js';
 
-const NI = 30;                // tiles across your own island
+const NI = 46;                // tiles across your own island in the close-up
+const ISLE_SEA = 11;          // and open water round it, in tiles (the close-up shows your island alone)
 const WORLD_STEP = 2;         // the world view: map cells per tile
 const WORLD_PAD = 12;         // and open sea round the map, in tiles
 const TW = 30, TH = 15;       // tile size in px
@@ -12,6 +15,7 @@ const HZ = 5;                 // px per height level
 const TOP = 110;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const OPEN_SEA = [48, 104, 128];              // the sea away from your coast
 const FOREIGN_GRASS = [112, 132, 86];         // other nations' land: drawn plainer, so yours stands out
 const FOREIGN_STATE = { env: { land: 55 }, civ: 30 };
@@ -106,16 +110,19 @@ export class IslandView {
     let step, cx, cy, N;
     if (world) { step = WORLD_STEP; N = Math.ceil(Math.max(gw, gh) / step) + 2 * WORLD_PAD; cx = gw / 2; cy = gh / 2; }
     else {
+      // the close-up: your island alone, NI tiles across, in ISLE_SEA tiles of open water. Every other
+      // island is left out (they are a sail away, on the world map), so the grid is small and the scale large.
       const x0 = c.bbox.x0 / cell, y0 = c.bbox.y0 / cell, x1 = c.bbox.x1 / cell, y1 = c.bbox.y1 / cell;
-      // one tile is `step` map cells; your island spans NI tiles in the middle of an N-tile window
-      step = (Math.max(x1 - x0, y1 - y0) * 1.05 + 1) / NI; N = Math.ceil(Math.max(gw, gh) / step) + 2 * WORLD_PAD; cx = gw / 2; cy = gh / 2;
+      step = (Math.max(x1 - x0, y1 - y0) * 1.04 + 1) / NI; N = Math.ceil(Math.max(x1 - x0, y1 - y0) / step) + 2 * ISLE_SEA;
+      cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
     }
     this.N = N; this.W = N * TW;
     const sx = cx - N / 2 * step, sy = cy - N / 2 * step;
     const land = new Uint8Array(N * N), anyLand = new Uint8Array(N * N), owner = new Int16Array(N * N).fill(-1);
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const gx = Math.floor(sx + (i + 0.5) * step), gy = Math.floor(sy + (j + 0.5) * step);
-      const o = gx >= 0 && gy >= 0 && gx < gw && gy < gh ? map.owner[gy * gw + gx] : -1;
+      const o0 = gx >= 0 && gy >= 0 && gx < gw && gy < gh ? map.owner[gy * gw + gx] : -1;
+      const o = world || o0 === id ? o0 : -1;                 // the close-up culls every other island
       const k = j * N + i;
       owner[k] = o;
       if (o >= 0) anyLand[k] = 1;
@@ -155,7 +162,7 @@ export class IslandView {
     const tiles = [];
     for (let k = 0; k < N * N; k++) if (land[k]) tiles.push(k);
     if (!tiles.length) {
-      this.shape = { ...base, city: [], cityFree: [], roads: [], slots: {}, solar: [], mines: [], rural: [], lowCoast: [], ci: 0, cj: 0, polar: false, seed: hashSeed(key) };
+      this.shape = { ...base, city: [], cityFree: [], roads: [], slots: {}, solar: [], outer: [], rural: [], lowCoast: [], hubs: [], parks: [], towns: [], district: new Int8Array(N * N).fill(-1), ci: 0, cj: 0, polar: false, seed: hashSeed(key) };
       return;
     }
     const rng = mulberry32(hashSeed(key + '|isle'));
@@ -165,33 +172,17 @@ export class IslandView {
     const byCenter = [...tiles].sort((a, b) => dc(a) - dc(b));
     const center = byCenter[0];
     ci = center % N; cj = (center / N) | 0;
-    const nCity = Math.max(8, Math.round(tiles.length * 0.2));
-    const city = byCenter.slice(0, nCity);
-    const used = new Set();
-    const take = (list) => { const k = list.find(t => !used.has(t)); if (k !== undefined) used.add(k); return k; };
-    const coast = shuffle(rng, tiles.filter(k => toWater[k] === 1));
-    const ring = byCenter.slice(nCity, nCity + 30);
-    // roads cross the city along the centre row and column
-    const roads = city.filter(k => k % N === ci || ((k / N) | 0) === cj);
-    for (const k of roads) used.add(k);
-    const slots = {
-      coalplant: take(coast), port: take(coast), dam: take(coast), watertreat: take(coast), nuclear: take(coast),
-      school: take(ring), colleges: take(ring), university: take(city.slice(2)), clinics: take(ring), hospitals: take(ring), cleanwater: take(ring),
-    };
-    const solar = []; for (let n = 0; n < 4; n++) { const k = take(ring.slice(6)); if (k !== undefined) solar.push(k); }
-    slots.recycling = take(ring.slice(3)); slots.filters = take(coast);
-    const cityFree = city.filter(k => !used.has(k));
-    const outer = [...tiles].filter(k => !used.has(k) && !city.includes(k)).sort((a, b) => dc(b) - dc(a));
-    const mines = outer.slice(0, Math.round(outer.length * 0.45));
-    const rural = shuffle(rng, outer.filter(k => !mines.includes(k)));
-    // flood-prone low coast tiles, shallow-water tiles
+    // districts, roads and where every building goes: all from the seed, the same for every player
+    const z = zoneIsland({ N, tiles, land, toWater, center, rng });
     const lowCoast = tiles.filter(k => toWater[k] === 1);
-    this.shape = { ...base, city, cityFree, roads, slots, solar, mines, rural, lowCoast, ci, cj, polar: Math.abs(c.latitude - 0.5) > 0.3, seed: hashSeed(key) };
+    this.shape = { ...base, ...z, roadSet: new Set(z.roads), rural: [...z.outer].reverse(), lowCoast, ci, cj, polar: Math.abs(c.latitude - 0.5) > 0.3, seed: hashSeed(key) };
+    this.life = world ? null : new CityLife(this);
+    if (this.life && this.state) this.life.setState(this.state);
   }
 
   setState(s) {
     const sig = JSON.stringify(s);
-    if (sig !== this.sig) { this.sig = sig; this.state = s; this.dirty = true; }
+    if (sig !== this.sig) { this.sig = sig; this.state = s; this.dirty = true; this.life?.setState(s); }
   }
 
   // ---------- projection ----------
@@ -225,16 +216,19 @@ export class IslandView {
     const lu = st.landUse;
     const mineTypes = [];
     for (const r of ['coal', 'oil', 'copper']) for (let n = 0; n < Math.round(lu[r] / 10); n++) mineTypes.push(r);
-    const nMines = Math.round(sh.mines.length * (100 - lu.agri) / 100 * 0.55);
-    sh.mines.slice(0, nMines).forEach((k, n) => obj.set(k, 'mine-' + (mineTypes[n % Math.max(1, mineTypes.length)] || 'coal')));
-    const freeRural = [...sh.mines.slice(nMines), ...sh.rural];
+    // mines open out from the works; farms spread from the far side of the island toward them
+    const nMines = Math.round(sh.outer.length * (100 - lu.agri) / 100 * 0.36);
+    sh.outer.slice(0, nMines).forEach((k, n) => obj.set(k, 'mine-' + (mineTypes[n % Math.max(1, mineTypes.length)] || 'coal')));
+    const freeRural = sh.outer.slice(nMines).reverse();
     const nFields = Math.round(freeRural.length * lu.agri / 100 * 0.8);
     freeRural.slice(0, nFields).forEach(k => obj.set(k, 'field'));
     // new forests, replanted pits and hedgerows round regenerative farms all add trees
     const up = u => st.upgrades.includes(u);
     const treeChance = 0.12 + env.land / 100 * 0.7 + (up('forests') ? 0.22 : 0) + (up('reclaim') ? 0.08 : 0) + (up('regen') ? 0.06 : 0);
-    for (const k of [...freeRural.slice(nFields), ...sh.cityFree.slice(nHouses)]) if (hash2(k, 7, sh.seed) < treeChance) obj.set(k, 'tree');
     const has = u => st.upgrades.includes(u);
+    for (const k of [...freeRural.slice(nFields), ...sh.cityFree.slice(nHouses), ...(has('solar') ? [] : sh.solar)]) if (hash2(k, 7, sh.seed) < treeChance) obj.set(k, 'tree');
+    if (sh.plaza !== undefined) obj.set(sh.plaza, 'plaza');
+    for (const k of sh.parks || []) obj.set(k, 'park');
     const sl = sh.slots;
     const put = (slot, what) => { if (slot !== undefined) obj.set(slot, what); };
     if (st.cleanShare < 0.999 || !st.alive) put(sl.coalplant, 'coalplant');
@@ -250,7 +244,8 @@ export class IslandView {
     }
     if (has('solar')) sh.solar.forEach((k, n) => obj.set(k, n % 2 ? 'turbine' : 'solar'));
 
-    const roadSet = new Set(has('roads') || has('transit') ? sh.roads : []);
+    // the roads are always there: dirt tracks, paved once you build Roads & Ports
+    const roadSet = sh.roadSet || new Set(), paved = has('roads') || has('transit');
     // litter: people who were never taught not to drop it in the streets, and it washes out to sea
     const streets = [...sh.city].sort((a, b) => hash2(a, 3, sh.seed) - hash2(b, 3, sh.seed));
     const litterSet = new Set(streets.slice(0, Math.round(streets.length * clamp((st.litter || 0) / 0.8 * 0.6, 0, 0.9))));
@@ -278,18 +273,26 @@ export class IslandView {
       const what = dead.has(f.o) ? null : !ally ? f.wild : allyObj.get(k) || (!f.coast && f.r < 0.3 ? 'field' : f.wild);
       return { f, ground, what, st: info ? { env: { land: info.land }, civ: 30 } : FOREIGN_STATE, look: info ? townLook(info.living ?? 50).id : 'good' };
     };
-    return { obj, roadSet, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has };
+    // litter that was there and is gone: the city layer marks where it was cleared
+    const before = this.litterTiles;
+    this.litterTiles = [...litterSet];
+    if (before && this.life) { const gone = before.filter(k => !litterSet.has(k)); if (gone.length) this.life.cleared(gone); }
+    this.objAt = obj; this.objLook = look;
+    return { obj, roadSet, paved, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has };
   }
 
-  renderBase() {
+  /** Draw the still layer (ground, water, roads, buildings) for the view, or for `over.crop` at `over.scale`. */
+  renderBase(over) {
     const sh = this.shape, st = this.state, N = this.N, env = st.env;
-    const cr = this.crop = this.frameIsland();
-    const dpr = this.dpr = this.baseScale(cr);
+    const cr = this.crop = over?.crop || this.frameIsland();
+    const dpr = this.dpr = over?.scale || this.baseScale(cr);
     this.baseAt = performance.now();
     const b = this.base; b.width = Math.round(cr.w * dpr); b.height = Math.round(cr.h * dpr);
     const g = b.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
-    const { obj, roadSet, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has } = this.plan();
+    g.imageSmoothingQuality = 'high';
+    const { obj, roadSet, paved, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has } = this.plan();
     this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null;
+    const isLand = (a, c) => a >= 0 && c >= 0 && a < N && c < N && sh.anyLand[c * N + a];
 
     for (let d = 0; d < 2 * N - 1; d++) {
       for (let i = Math.max(0, d - N + 1); i <= Math.min(N - 1, d); i++) {
@@ -298,10 +301,16 @@ export class IslandView {
         // only what lands in the view
         if (p.x < cr.x - TW || p.x > cr.x + cr.w + TW || p.y < cr.y - TH * 2 || p.y > cr.y + cr.h + TH * 2) continue;
         if (!sh.anyLand[k]) {
-          // your own coast's water shows your water quality; the open sea fades to a plain sea
-          const shallow = sh.toAny[k] === 1 ? 0.35 : sh.toAny[k] === 2 ? 0.15 : 0;
-          const c = mixc(mixc(waterC, OPEN_SEA, (sh.toLand[k] - 3) / 9), [150, 200, 200], shallow);
-          diamond(g, p.x, p.y + 2, TW, TH, rgb(c, 0.92 + hash2(i, j, 3) * 0.08));
+          // your coast's water shows your water quality: pale and shallow at the shore, deepening as it
+          // goes out, and fading into the open sea drawn under the whole scene
+          const dl = sh.toLand[k], fade = clamp(1 - (dl - 3) / 5, 0, 1);
+          if (fade <= 0) continue;
+          const shallow = dl === 1 ? 0.42 : dl === 2 ? 0.2 : dl === 3 ? 0.07 : 0;
+          const c = mixc(mixc(waterC, OPEN_SEA, (dl - 2) / 7), [156, 214, 204], shallow);
+          g.globalAlpha = fade;
+          diamond(g, p.x, p.y + 2, fade < 1 ? TW : TW + 0.6, fade < 1 ? TH : TH + 0.3, rgb(c, 0.97 + hash2(i, j, 3) * 0.03));   // no overlap where faded: it would show as seams
+          g.globalAlpha = 1;
+          if (dl === 1) shoreFoam(g, p.x, p.y + 2, [isLand(i + 1, j), isLand(i - 1, j), isLand(i, j + 1), isLand(i, j - 1)], false);
           if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, p.x, p.y + 2, k, false);
           if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, p.x, p.y + 2, k, 2, true);
           else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: p.x, y: p.y + 2, ph: hash2(i, j, 11) * 6 });
@@ -314,7 +323,6 @@ export class IslandView {
         const ft = theirs ? foreignTile(k) : null;
         const ground = ft ? ft.ground : grassC;
         let top = coastal ? mixc(ground, sand, 0.55) : ground;
-        if (roadSet.has(k)) top = [150, 146, 136];
         if (flood && coastal && !theirs) top = mixc(top, waterC, 0.6);
         const nb = (a, b) => (a < 0 || b < 0 || a >= N || b >= N) ? 0 : sh.height[b * N + a];
         const hr = nb(i + 1, j), hl = nb(i, j + 1);
@@ -328,14 +336,10 @@ export class IslandView {
           this.polarNow = null;
           continue;
         }
-        if (roadSet.has(k)) { g.strokeStyle = 'rgba(240,230,200,.5)'; g.setLineDash([2, 3]); line(g, p.x - TW / 4, p.y - TH / 4, p.x + TW / 4, p.y + TH / 4); g.setLineDash([]); }
+        if (roadSet.has(k)) roadIso(g, p, roadLinks(roadSet, N, k), paved, sh.district[k] === D.capital || sh.district[k] === D.town);
         this.drawObject(g, obj.get(k), p, k, st, look);
         if (litterSet.has(k)) specks(g, p.x, p.y, k, obj.has(k) ? 3 : 5, false, obj.has(k));
       }
-    }
-    if (has('transit') && sh.roads.length) {
-      const row = sh.roads.filter(k => ((k / N) | 0) === sh.cj).sort((a, b) => a - b);
-      if (row.length > 1) this.train = { a: this.pos(row[0], 3), b: this.pos(row[row.length - 1], 3) };
     }
     if (st.disaster?.type === 'wildfire') {
       for (const k of sh.rural.slice(0, 6)) this.fires.push(this.pos(k));
@@ -355,15 +359,12 @@ export class IslandView {
     const f = ISLE_PANEL(sw) / sw;
     const w = Math.max((x1 - x0) / SIDE / (1 - f), (y1 - y0) / BAND * A), h = w / A;
     const x = (x0 + x1) / 2 - w * (1 - f) / 2, y = y0 - h * BAND_TOP - (h * BAND - (y1 - y0)) / 2;
-    if (!this.bounds) {
-      let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
-      for (let k = 0; k < this.N * this.N; k++) if (sh.anyLand[k]) { const q = this.pos(k); bx0 = Math.min(bx0, q.x); bx1 = Math.max(bx1, q.x); by0 = Math.min(by0, q.y); by1 = Math.max(by1, q.y); }
-      this.bounds = { x0: bx0, x1: bx1, y0: by0, y1: by1 };
-    }
-    const cx = x + w / 2, cy = y + h / 2, b = this.bounds;
-    // panning reaches every island, and never pulls you off your own as you start
-    b.x0 = Math.min(b.x0, cx); b.x1 = Math.max(b.x1, cx); b.y0 = Math.min(b.y0, cy); b.y1 = Math.max(b.y1, cy);
-    this.minW = w / 2.6; this.maxW = w * 2; this.fitW = w;
+    // the island and its coastal waters: you can pan anywhere over them, never off into empty sea
+    this.isle = { x: x0 - TW * 5, y: y0 - TH * 7, w: x1 - x0 + TW * 10, h: y1 - y0 + TH * 14 };
+    const cx = x + w / 2, cy = y + h / 2;
+    this.bounds = { x0: Math.min(x0, cx), x1: Math.max(x1, cx), y0: Math.min(y0, cy), y1: Math.max(y1, cy) };
+    // in close enough to see people in the streets, but never past what the sprites hold sharply
+    this.fitW = w; this.maxW = w * 1.3; this.minW = Math.max(w / 6, this.canvasSize()[0] / 5.2);
     return { cx, cy, w };
   }
   /** Back over your own island, as it opens. */
@@ -388,8 +389,60 @@ export class IslandView {
 
   pieceScale() { return 1; }
 
+  /** Paint the piece on tile k again, over whatever moves behind it (the city layer's painter's order). No smoke or blades are added. */
+  redrawPiece(g, k) {
+    const what = this.objAt?.get(k); if (!what) return;
+    const keep = [this.emit, this.turbines, this.pumps];
+    this.emit = []; this.turbines = []; this.pumps = [];
+    this.drawObject(g, what, this.pos(k), k, this.state, this.objLook);
+    [this.emit, this.turbines, this.pumps] = keep;
+  }
+
+  // ---------- the city layer, for the page: hover and click ----------
+  /** What lives under a screen point (css px from the canvas corner): { kind, label } or null. */
+  lifeAt(sx, sy) {
+    if (!this.life || !this.cam || this.fly) return null;
+    const V = this.viewRect(), wx = V.x + sx / this.cssW() * V.w, wy = V.y + sy / this.cssH() * V.h;
+    const hit = this.life.pick(wx, wy, Math.max(9 * this.cssPx(), 4));
+    this.life.hover = hit;
+    return hit;
+  }
+  pokeAt(sx, sy) { const hit = this.lifeAt(sx, sy); this.life?.poke(hit); return hit; }
+  clearHover() { if (this.life) this.life.hover = null; }
+
+  // ---------- the descent: how the cloud transition brings the camera down ----------
+  /** The island and its coastal waters, in view px. */
+  isleRect() { this.ensureCam(); return this.isle; }
+  /** Set the camera high over the island, out of sight behind the clouds, with the still layer drawn once
+   *  for the whole island at the scale it lands at, so the drops never wait on a redraw. */
+  beginDescent() {
+    this.cam = null; this.fly = null; this.ensureCam();
+    const home = { ...this.cam };
+    this.renderBase({ crop: this.isle, scale: this.baseScale() });
+    this.descent = [home.w * 1.75, home.w * 1.22, home.w].map(w => ({ cx: home.cx, cy: home.cy, w }));
+    this.cam = { cx: home.cx, cy: home.cy, w: home.w * 3 };
+    this.moved = this.baseAt = performance.now();
+  }
+  /** Drop n of 3: a quick burst down that eases out and holds. */
+  dropBeat(n, ms) {
+    const to = this.descent?.[n]; if (!to) return Promise.resolve();
+    if (!ms) { this.fly = null; this.cam = { ...to }; this.changed(); return Promise.resolve(); }
+    return this.flyTo(to, ms, 'out');
+  }
+  /** Climb away from the island, into the clouds. */
+  rise(ms) { if (!this.cam) return Promise.resolve(); return this.flyTo({ ...this.cam, w: this.cam.w * 2.4 }, ms, 'in', true); }
+
   drawObject(g, what, p, k, st, look = 'good') {
     if (!what) return;
+    if (what === 'plaza') return plazaIso(g, p.x, p.y, look);
+    if (what === 'park') {
+      parkIso(g, p.x, p.y, look);
+      // two trees and the lawn between them
+      const save = this.emit;
+      for (const [fi, fj, n] of [[-0.24, -0.2, 3], [0.22, 0.16, 5]]) this.drawObject(g, 'tree', { x: p.x + (fi - fj) * TW / 2, y: p.y + (fi + fj) * TH / 2 }, k + n, st, look);
+      this.emit = save;
+      return;
+    }
     if (this.set.ready && this.sprite(g, what, p, k, look)) return;
     const { x, y } = p;
     const r = hash2(k, 1, 77);
@@ -446,7 +499,8 @@ export class IslandView {
   tileAxes() { return [TW / 2, TH / 2, -TW / 2, TH / 2]; }
   tileSize() { return TW * 0.7; }
   cloudOffset() { return [0, -95]; }                                         // a cloud floats straight up from its shadow
-  cloudAlpha() { return 0.3; }
+  // close-up clouds thin away as you go in, so they never sit over the streets you are looking at
+  cloudAlpha() { return clamp(0.3 - (this.zoom() - 1) * 0.14, 0, 0.3); }
 
   initAmbient() {
     const sh = this.shape, N = this.N, rnd = mulberry32(hashSeed(this.key + '|amb'));
@@ -606,17 +660,20 @@ export class IslandView {
     this.clampCam();
   }
   /** Glide the camera to `to` over `ms`; resolves when it lands. Input waits meanwhile. */
-  flyTo(to, ms = 650) {
+  /** ease: 'inout' (a glide), 'in' (gathers speed, for punching in or climbing away), 'out' (a burst that settles).
+   *  keepBase: don't redraw the still layer for where it lands (the clouds hide it anyway). */
+  flyTo(to, ms = 650, ease = 'inout', keepBase = false) {
     if (!this.cam) return Promise.resolve();
     // flying out shows more than the base holds: draw the base for where it lands first
-    if (to.w > this.cam.w) { const keep = this.cam; this.cam = to; this.renderBase(); this.cam = keep; }
+    if (to.w > this.cam.w && !keepBase) { const keep = this.cam; this.cam = to; this.renderBase(); this.cam = keep; }
     this.fly?.done();
     const from = { ...this.cam }, t0 = performance.now();
-    return new Promise(done => { this.fly = { from, to, t0, ms, done }; });
+    return new Promise(done => { this.fly = { from, to, t0, ms, done, ease }; });
   }
   stepFly(now) {
     const f = this.fly; if (!f) return;
-    const u = clamp((now - f.t0) / f.ms, 0, 1), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+    const u = clamp((now - f.t0) / f.ms, 0, 1);
+    const e = f.ease === 'in' ? u * u * u : f.ease === 'out' ? 1 - Math.pow(1 - u, 4) : u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
     // zoom in log space, so the glide feels even
     const lw = Math.log(f.from.w) + (Math.log(f.to.w) - Math.log(f.from.w)) * e, w = Math.exp(lw);
     const s = (f.from.w === f.to.w) ? e : (f.from.w - w) / (f.from.w - f.to.w);
@@ -636,7 +693,7 @@ export class IslandView {
   canvasSize() { return [Math.round(this.cssW() * this.sdpr()), Math.round(this.cssH() * this.sdpr())]; }
   // the base holds a margin round the view, so a short pan shows no edge; it is redrawn once you stop moving
   frameIsland() { const V = this.viewRect(), m = 0.18; return { x: V.x - V.w * m, y: V.y - V.h * m, w: V.w * (1 + 2 * m), h: V.h * (1 + 2 * m) }; }
-  baseScale() { return Math.min(4, this.viewScale()); }
+  baseScale() { return Math.min(6, this.viewScale()); }
 
   /** Map coordinates (the world map's own pixels) to world-view pixels, and to the screen. */
   mapToWorld(mx, my) {
@@ -688,6 +745,14 @@ export class IslandView {
    *  country's name, at a size you can read however far in you are. */
   drawMarks(g, k, V) {
     const sh = this.shape, map = sh.map, mk = this.marks, d = this.sdpr();
+    if (!sh.world) {
+      // the close-up is your island alone: no borders or neighbours' names, only its districts'
+      g.setTransform(d, 0, 0, d, 0, 0);
+      this.life?.drawLabels(g, mk.clear);
+      const sig = this.cam.cx.toFixed(1) + ',' + this.cam.cy.toFixed(1) + ',' + this.cam.w.toFixed(1) + ',' + this.cssW() + 'x' + this.cssH();
+      if (sig !== this.camSeen) { this.camSeen = sig; this.onCamera?.(); }
+      return;
+    }
     // outlines: yours gold, allies teal, the one under the pointer (or open) white
     g.lineJoin = 'round'; g.lineCap = 'round';
     const line = (id, colour, w) => { if (id == null || id < 0) return; g.strokeStyle = colour; g.lineWidth = w * d / k; g.stroke(this.outline(id)); };
@@ -731,8 +796,9 @@ export class IslandView {
     const cv = this.canvas, [cw, ch] = this.canvasSize();
     if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
     const g = this.ctx; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cw, ch);
-    // past the edge of the close-up's grid there is only more open sea
-    if (!this.shape.world) { g.fillStyle = rgb(OPEN_SEA, 0.96); g.fillRect(0, 0, cw, ch); }
+    // the close-up's island stands alone in open sea, under a hazy horizon
+    if (!this.shape.world) openSea(g, cw, ch, this.t, this.zoom());
+    g.imageSmoothingQuality = 'high';
     const st = this.state;
     g.filter = st.alive || this.shape.world ? 'none' : 'grayscale(1) brightness(0.7)';
     const r = k / this.dpr;
@@ -744,6 +810,8 @@ export class IslandView {
     this.ambientLow(g, dt, V);
     // water sparkles
     for (const s of this.sparkles) { const a = Math.max(0, Math.sin(t * 1.6 + s.ph)); if (a > 0.2) { g.fillStyle = `rgba(255,255,255,${(a - 0.2) * 0.55})`; g.fillRect(s.x - 2, s.y, 4, 1); } }
+    // the living city: ships, traffic, people and events, by how far in you are
+    if (this.life) { const ldt = reduced() ? 0 : dt; this.life.drawSea(g, ldt, V); this.life.draw(g, ldt, V); }
     if (st.alive) {
       // wind turbines
       for (const tb of this.turbines) {
@@ -774,12 +842,15 @@ export class IslandView {
     for (const f of this.fires) { const fl = 4 + Math.sin(t * 12 + f.x) * 1.5; tri(g, f.x, f.y - 6 - fl, f.x - 4, f.y, f.x + 4, f.y, 'rgba(255,140,40,.9)'); tri(g, f.x, f.y - 3 - fl / 2, f.x - 2, f.y, f.x + 2, f.y, 'rgba(255,220,120,.95)'); }
     this.ambientHigh(g, dt, V);
     // smog: tints only what is drawn
-    const smog = this.shape.world ? 0 : clamp((65 - st.env.air) / 60, 0, 1) * (st.disaster?.type === 'airpol' ? 1.3 : 1);
+    // smog eases toward what the air is now, so cleaner air visibly clears it
+    const smogNow = this.shape.world ? 0 : clamp((65 - st.env.air) / 60, 0, 1) * (st.disaster?.type === 'airpol' ? 1.3 : 1);
+    this.smog = this.smog == null ? smogNow : this.smog + (smogNow - this.smog) * Math.min(1, dt * 0.8);
+    const smog = this.smog;
     if (smog > 0.02) {
       g.save(); g.globalCompositeOperation = 'source-atop';
-      g.fillStyle = `rgba(122,112,92,${smog * 0.2})`; g.fillRect(cr.x, cr.y, cr.w, cr.h);
+      g.fillStyle = `rgba(122,112,92,${smog * 0.2})`; g.fillRect(V.x, V.y, V.w, V.h);
       for (let n = 0; n < 5; n++) {
-        const cx = cr.x + ((n * 211 + t * 9) % (cr.w + 300)) - 150, cy = cr.y + cr.h * (0.15 + n * 0.17);
+        const cx = V.x + ((n * 211 + t * 9) % (V.w + 300)) - 150, cy = V.y + V.h * (0.15 + n * 0.17);
         const grd = g.createRadialGradient(cx, cy, 10, cx, cy, 180);
         grd.addColorStop(0, `rgba(118,108,90,${smog * 0.3})`); grd.addColorStop(1, 'rgba(118,108,90,0)');
         g.fillStyle = grd; g.fillRect(cx - 180, cy - 180, 360, 360);
@@ -813,7 +884,8 @@ export class WorldView extends IslandView {
     this.baseAt = performance.now();
     const b = this.base; b.width = Math.round(cr.w * dpr); b.height = Math.round(cr.h * dpr);
     const g = b.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
-    const { obj, roadSet, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile } = this.plan();
+    const { obj, roadSet, paved, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile } = this.plan();
+    const isLand = (a, c) => a >= 0 && c >= 0 && a < N && c < N && sh.anyLand[c * N + a];
     this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null;
     // the open sea is one patterned fill; water near land is drawn tile by tile
     g.fillStyle = seaPattern(g); g.fillRect(cr.x, cr.y, cr.w, cr.h);
@@ -830,6 +902,7 @@ export class WorldView extends IslandView {
         const c = mixc(mixc(waterC, OPEN_SEA, (sh.toLand[k] - 3) / 9), [150, 200, 200], shallow);
         g.fillStyle = rgb(c, 0.95); g.fillRect(x, y, TS, TS);
         g.fillStyle = rgb(c, 1.0 + hash2(i, j, 3) * 0.04); g.fillRect(x + 0.5, y + 0.5, TS - 1, TS - 1);
+        if (sh.toAny[k] === 1) shoreFoam(g, x + TS / 2, y + TS / 2, [isLand(i + 1, j), isLand(i - 1, j), isLand(i, j + 1), isLand(i, j - 1)], true);
         if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, x + TS / 2, y + TS / 2, k, true);
         if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, x + TS / 2, y + TS / 2, k, 2, true);
         else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: x + TS / 2, y: y + TS / 2, ph: hash2(i, j, 11) * 6 });
@@ -838,7 +911,6 @@ export class WorldView extends IslandView {
       const theirs = !sh.land[k], ft = theirs ? foreignTile(k) : null, coastal = sh.toWater[k] === 1;
       let top = ft ? ft.ground : grassC;
       if (coastal) top = mixc(top, sand, 0.55);
-      if (roadSet.has(k)) top = [150, 146, 136];
       if (flood && coastal && !theirs) top = mixc(top, waterC, 0.6);
       g.fillStyle = rgb(top, 0.95 + hash2(i, j, 5) * 0.07); g.fillRect(x, y, TS + 0.4, TS + 0.4);
       // higher ground: a lit edge to the north-west and a shaded step down to the south and east
@@ -848,9 +920,12 @@ export class WorldView extends IslandView {
       if (h > H(i, j + 1)) { g.fillStyle = rgb(top, 0.8); g.fillRect(x, y + TS - 2, TS, 2); }
       if (h > H(i + 1, j)) { g.fillStyle = rgb(top, 0.86); g.fillRect(x + TS - 1.5, y, 1.5, TS); }
       if (roadSet.has(k)) {
-        g.strokeStyle = 'rgba(240,230,200,.55)'; g.lineWidth = 1; g.setLineDash([2, 2]);
-        if (j === sh.cj) line(g, x, y + TS / 2, x + TS, y + TS / 2); else line(g, x + TS / 2, y, x + TS / 2, y + TS);
-        g.setLineDash([]);
+        // from above a road is a thin band joining the next road tiles
+        const m = roadLinks(roadSet, N, k), w = TS * 0.26, cx = x + TS / 2, cy = y + TS / 2;
+        g.fillStyle = paved ? 'rgb(104, 106, 110)' : 'rgb(176, 152, 112)';
+        g.fillRect(cx - w / 2, cy - w / 2, w, w);
+        if (m & 1) g.fillRect(cx, cy - w / 2, TS / 2, w); if (m & 2) g.fillRect(x, cy - w / 2, TS / 2, w);
+        if (m & 4) g.fillRect(cx - w / 2, cy, w, TS / 2); if (m & 8) g.fillRect(cx - w / 2, y, w, TS / 2);
       }
       if (ft) { if (ft.what) pieces.push([k, ft.what, ft.st, ft.look, ft.f.polar]); }
       else {
@@ -890,6 +965,8 @@ export class WorldView extends IslandView {
   /** Until the top-down sheets load: a dot for a tree, a block for anything else. */
   drawObject(g, what, p, k, st, look = 'good') {
     if (!what) return;
+    if (what === 'plaza') { g.fillStyle = 'rgb(206, 198, 178)'; g.fillRect(p.x - TS * 0.46, p.y - TS * 0.46, TS * 0.92, TS * 0.92); circle(g, p.x, p.y, TS * 0.2, 'rgb(96, 170, 206)'); return; }
+    if (what === 'park') { g.fillStyle = 'rgb(104, 168, 84)'; g.fillRect(p.x - TS * 0.46, p.y - TS * 0.46, TS * 0.92, TS * 0.92); circle(g, p.x - 3, p.y - 3, TS * 0.22, 'rgb(58, 116, 58)'); circle(g, p.x + 3, p.y + 3, TS * 0.2, 'rgb(64, 124, 60)'); return; }
     if (this.set.ready && this.sprite(g, what, p, k, look)) return;
     if (what === 'tree') circle(g, p.x, p.y, TS * 0.32, 'rgb(64,112,60)');
     else if (what === 'field') { g.fillStyle = 'rgb(196,172,92)'; g.fillRect(p.x - TS * 0.42, p.y - TS * 0.42, TS * 0.84, TS * 0.84); }
@@ -954,6 +1031,81 @@ export class WorldView extends IslandView {
 
 // the open sea of the world view: the square tile grid as one repeating pattern, lined up with the tiles
 let seaPat = null;
+/** A town square: paving, a fountain in the middle, planters at two corners. */
+function plazaIso(g, x, y, look) {
+  const T = (fi, fj) => [x + (fi - fj) * TW / 2, y + (fi + fj) * TH / 2];
+  diamond(g, x, y, TW * 0.94, TH * 0.94, look === 'dirty' ? 'rgb(176, 168, 150)' : 'rgb(216, 208, 188)');
+  g.strokeStyle = 'rgba(120, 110, 96, .25)'; g.lineWidth = 0.4; g.beginPath();
+  for (const f of [-0.25, 0, 0.25]) { g.moveTo(...T(f, -0.45)); g.lineTo(...T(f, 0.45)); g.moveTo(...T(-0.45, f)); g.lineTo(...T(0.45, f)); }
+  g.stroke();
+  // the fountain: a low stone rim round clear water, and a spout
+  g.fillStyle = 'rgba(0, 0, 0, .14)'; g.beginPath(); g.ellipse(x + 1, y + 1.2, 7, 3.6, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgb(176, 170, 160)'; g.beginPath(); g.ellipse(x, y, 7, 3.6, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = look === 'dirty' ? 'rgb(110, 128, 108)' : 'rgb(98, 178, 214)'; g.beginPath(); g.ellipse(x, y - 0.4, 5.6, 2.7, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgb(200, 196, 186)'; g.fillRect(x - 0.8, y - 5, 1.6, 4.6);
+  for (const [fi, fj] of [[-0.36, 0.36], [0.36, -0.36]]) { const [a, b] = T(fi, fj); box(g, a, b, 0.12, 1.6, [150, 140, 124]); circle(g, a, b - 2.6, 1.8, 'rgb(84, 142, 70)'); }
+}
+
+/** A park: a mown lawn with a gravel path across it and a bench. The trees are drawn over it. */
+function parkIso(g, x, y, look) {
+  const T = (fi, fj) => [x + (fi - fj) * TW / 2, y + (fi + fj) * TH / 2];
+  diamond(g, x, y, TW * 0.94, TH * 0.94, look === 'dirty' ? 'rgb(132, 140, 84)' : look === 'verygood' ? 'rgb(96, 178, 82)' : 'rgb(108, 164, 80)');
+  g.strokeStyle = 'rgb(214, 198, 160)'; g.lineWidth = 1.3; g.beginPath(); g.moveTo(...T(-0.45, 0.1)); g.quadraticCurveTo(...T(0, 0.02), ...T(0.45, -0.12)); g.stroke();
+  const [bx, by] = T(0.1, -0.22);
+  g.fillStyle = 'rgb(120, 82, 52)'; g.fillRect(bx - 2.4, by - 1.6, 4.8, 1.1); g.fillStyle = 'rgb(70, 60, 52)'; g.fillRect(bx - 2, by - 0.5, 0.6, 1.2); g.fillRect(bx + 1.4, by - 0.5, 0.6, 1.2);
+}
+
+/** The open sea under the close-up, in screen pixels: hazy toward the horizon, deep below, with a slow swell. */
+function openSea(g, w, h, t, z) {
+  const grd = g.createLinearGradient(0, 0, 0, h);
+  grd.addColorStop(0, 'rgb(118, 158, 168)'); grd.addColorStop(0.2, 'rgb(64, 118, 138)');
+  grd.addColorStop(0.55, rgb(OPEN_SEA)); grd.addColorStop(1, 'rgb(30, 74, 98)');
+  g.fillStyle = grd; g.fillRect(0, 0, w, h);
+  // the swell: long faint crests that drift toward you, closer together near the horizon
+  g.strokeStyle = 'rgba(220, 240, 240, 0.07)'; g.lineWidth = Math.max(1, h / 700);
+  g.beginPath();
+  for (let n = 0; n < 34; n++) {
+    const r = hash2(n, 3, 91), y = ((r * h + t * 6 * (0.4 + r)) % h), x = ((hash2(n, 4, 91) * 1.4 - 0.2) * w + t * 3) % (w * 1.2) - w * 0.1;
+    const L = (40 + 120 * (y / h)) * Math.max(1, h / 900);
+    g.moveTo(x, y); g.quadraticCurveTo(x + L / 2, y - 2, x + L, y);
+  }
+  g.stroke();
+}
+
+/** A road on one close-up tile: links (bits +i, −i, +j, −j) join it to its neighbours. Town roads get pavements. */
+function roadIso(g, p, m, paved, town) {
+  const T = (fi, fj) => [p.x + (fi - fj) * TW / 2, p.y + (fi + fj) * TH / 2];
+  const rect = (a, b, c, d) => { const q = [T(a, b), T(c, b), T(c, d), T(a, d)]; g.moveTo(...q[0]); for (const v of q.slice(1)) g.lineTo(...v); g.closePath(); };
+  const lay = (w, fill) => {
+    g.fillStyle = fill; g.beginPath();
+    rect(-w / 2, -w / 2, w / 2, w / 2);
+    if (m & 1) rect(0, -w / 2, 0.5, w / 2); if (m & 2) rect(-0.5, -w / 2, 0, w / 2);
+    if (m & 4) rect(-w / 2, 0, w / 2, 0.5); if (m & 8) rect(-w / 2, -0.5, w / 2, 0);
+    g.fill();
+  };
+  if (town) lay(0.66, paved ? 'rgb(196, 192, 180)' : 'rgb(190, 176, 146)');
+  lay(0.42, paved ? 'rgb(88, 92, 98)' : 'rgb(170, 146, 106)');
+  if (!paved) return;
+  // a dashed centre line along each arm
+  g.strokeStyle = 'rgba(238, 214, 140, .75)'; g.lineWidth = 0.55; g.setLineDash([1.6, 1.6]);
+  g.beginPath();
+  for (const [b, fi, fj] of [[1, 0.5, 0], [2, -0.5, 0], [4, 0, 0.5], [8, 0, -0.5]]) if (m & b) { g.moveTo(...T(0, 0)); g.lineTo(...T(fi, fj)); }
+  g.stroke(); g.setLineDash([]);
+}
+
+/** Foam where the water meets the shore on its land sides (+i, −i, +j, −j): a bright line, and a softer band out from it. */
+function shoreFoam(g, x, y, sides, top) {
+  const T = top ? (fi, fj) => [x + fi * TS, y + fj * TS] : (fi, fj) => [x + (fi - fj) * TW / 2, y + (fi + fj) * TH / 2];
+  const E = [[[0.5, -0.5], [0.5, 0.5]], [[-0.5, -0.5], [-0.5, 0.5]], [[-0.5, 0.5], [0.5, 0.5]], [[-0.5, -0.5], [0.5, -0.5]]];
+  const IN = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  g.lineCap = 'round';
+  for (const [w, a, off] of [[top ? 3 : 3.4, 0.16, 0.16], [top ? 1.2 : 1.3, 0.6, 0.03]]) {
+    g.strokeStyle = `rgba(246, 252, 248, ${a})`; g.lineWidth = w; g.beginPath();
+    sides.forEach((on, n) => { if (!on) return; const [[a0, b0], [a1, b1]] = E[n], [di, dj] = IN[n]; g.moveTo(...T(a0 + di * off, b0 + dj * off)); g.lineTo(...T(a1 + di * off, b1 + dj * off)); });
+    g.stroke();
+  }
+}
+
 function seaPattern(g) {
   if (!seaPat) {
     const c = document.createElement('canvas'); c.width = TS * 4; c.height = TS * 4;

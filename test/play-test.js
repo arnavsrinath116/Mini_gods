@@ -5,6 +5,8 @@ import { spawn } from 'child_process';
 import { io } from 'socket.io-client';
 import assert from 'assert/strict';
 import { UPGRADES, RES } from '../shared/rules.js';
+import { generateMap, mulberry32, hashSeed } from '../shared/mapgen.js';
+import { zoneIsland, D } from '../public/js/zoning.js';
 
 const PORT = 3999 + Math.floor(Math.random() * 500);
 const URL = `http://localhost:${PORT}`;
@@ -212,6 +214,32 @@ try {
     const o3 = g.act('b', { type: 'offerTrade', to: c.id, give: { gold: 5 }, get: {} });
     g.act('c', { type: 'ready', ready: true });
     ok(g.act('c', { type: 'respondTrade', id: o3.id, accept: true }).ok, 'computer rulers still answer offers after ending their year');
+  }
+
+  // --- the close-up's district layout: the same for everyone, joined up by road ---
+  {
+    const lay = (seed, id) => {
+      const map = generateMap({ seed, players: 6 }), c = map.countries[id], N = 60, step = Math.max(c.bbox.x1 - c.bbox.x0, c.bbox.y1 - c.bbox.y0) / map.cell / 46;
+      const sx = (c.bbox.x0 + c.bbox.x1) / 2 / map.cell - N / 2 * step, sy = (c.bbox.y0 + c.bbox.y1) / 2 / map.cell - N / 2 * step;
+      const land = new Uint8Array(N * N), tiles = [];
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const gx = Math.floor(sx + (i + 0.5) * step), gy = Math.floor(sy + (j + 0.5) * step);
+        if (gx >= 0 && gy >= 0 && gx < map.gw && gy < map.gh && map.owner[gy * map.gw + gx] === id) { land[j * N + i] = 1; tiles.push(j * N + i); }
+      }
+      const toWater = new Int16Array(N * N).fill(0), q = [];
+      for (let k = 0; k < N * N; k++) if (!land[k]) q.push(k); else toWater[k] = 999;
+      for (let h = 0; h < q.length; h++) { const k = q[h]; for (const n of [k + 1, k - 1, k + N, k - N]) if (n >= 0 && n < N * N && toWater[n] > toWater[k] + 1) { toWater[n] = toWater[k] + 1; q.push(n); } }
+      const cx = (c.label.x / map.cell - sx) / step, cy = (c.label.y / map.cell - sy) / step;
+      const center = tiles.reduce((b, k) => Math.hypot(k % N - cx, ((k / N) | 0) - cy) < Math.hypot(b % N - cx, ((b / N) | 0) - cy) ? k : b, tiles[0]);
+      return { N, land, z: zoneIsland({ N, tiles, land, toWater, center, rng: mulberry32(hashSeed(seed + ':' + id + '|isle')) }) };
+    };
+    const a = lay('zoning-test', 2), b = lay('zoning-test', 2);
+    ok(JSON.stringify(a.z.roads) === JSON.stringify(b.z.roads) && JSON.stringify(a.z.slots) === JSON.stringify(b.z.slots), 'the same seed lays out the same towns, roads and buildings');
+    const roads = new Set(a.z.roads), seen = new Set([a.z.hubs[0].road]), qq = [a.z.hubs[0].road];
+    for (let h = 0; h < qq.length; h++) for (const n of [qq[h] + 1, qq[h] - 1, qq[h] + a.N, qq[h] - a.N]) if (roads.has(n) && !seen.has(n)) { seen.add(n); qq.push(n); }
+    ok(a.z.hubs.length >= 4 && a.z.hubs.every(h => seen.has(h.road)), 'every district is joined to the capital by road');
+    ok(Object.values(a.z.slots).filter(k => k !== undefined).every(k => a.land[k] && !roads.has(k)), 'every building site is on the island, off the road');
+    ok(a.z.roads.every(k => a.land[k]) && a.z.district[a.z.towns[0]] === D.capital, 'roads stay on land, and the capital is its own district');
   }
 
   console.log(`\n✅ All ${checks} checks passed.`);

@@ -124,7 +124,7 @@ def reset(look):
         cam.data.shift_y = (AY - H / 2) / H
     sun = bpy.data.objects.new('sun', bpy.data.lights.new('sun', 'SUN'))
     sc.collection.objects.link(sun)
-    sun.data.energy = LOOK[look]['sun']; sun.data.angle = math.radians(6)
+    sun.data.energy = LOOK[look]['sun']; sun.data.angle = math.radians(8)      # one sun for every piece; a soft edge to its contact shadows
     # from the top the sun stands high in the north-west, so every piece casts a short shadow to the south-east
     sun.rotation_euler = (Vector((0.3, -0.36, -1.0)) if TOP else Vector((-0.35, 0.75, -1.0))).to_track_quat('-Z', 'Y').to_euler()
     w = bpy.data.worlds.new('w'); sc.world = w; w.use_nodes = True
@@ -134,51 +134,76 @@ def reset(look):
     return sc, cam
 
 
-def mat(name, col, rough=0.7, metal=0.0):
+# The pieces no kit has are made to sit beside Kenney's: the kits' own cool, slightly blue greys and
+# flat saturated accents (sampled from their colour maps), the same soft, almost matte finish, and a
+# small chamfer on every edge so each catches the same sun the kit pieces do.
+KIT = {
+    'concrete': srgb(176, 182, 206), 'concrete2': srgb(142, 149, 179), 'steel': srgb(81, 85, 102), 'dark': srgb(56, 56, 61),
+    'timber': srgb(176, 96, 65), 'timber2': srgb(159, 106, 82), 'water': srgb(103, 148, 217), 'clear': srgb(118, 176, 226),
+    'white': srgb(224, 230, 242), 'red': srgb(207, 83, 79), 'orange': srgb(255, 126, 68), 'yellow': srgb(242, 191, 96),
+}
+KIT_ROUGH = 0.62
+BEVEL = 0.012            # Blender units (a tile is 1): the kits' chamfer at this scale
+
+
+def mat(name, col, rough=KIT_ROUGH, metal=0.0):
     m = bpy.data.materials.new(name); m.use_nodes = True
     b = m.node_tree.nodes['Principled BSDF']; b.inputs['Base Color'].default_value = col
     b.inputs['Roughness'].default_value = rough; b.inputs['Metallic'].default_value = metal
+    if 'Specular IOR Level' in b.inputs: b.inputs['Specular IOR Level'].default_value = 0.35
     return m
 
 
-def add_mesh(op, m, **kw):
-    getattr(bpy.ops.mesh, op)(**kw); o = bpy.context.active_object; o.data.materials.append(m); return o
+def add_mesh(op, m, bevel=True, **kw):
+    """A primitive with its scale applied (so the chamfer is even) and a small bevel on its edges, flat shaded like the kits."""
+    getattr(bpy.ops.mesh, op)(**kw); o = bpy.context.active_object; o.data.materials.append(m)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    if bevel:
+        d = o.dimensions
+        b = o.modifiers.new('chamfer', 'BEVEL'); b.width = min(BEVEL, min(x for x in d if x > 0) * 0.3); b.segments = 2
+        b.limit_method = 'ANGLE'; b.angle_limit = math.radians(40); b.harden_normals = True
+    return o
 
 
 def make(kind):
     """The few pieces no kit has."""
     made = []
     if kind == 'dome':
-        o = add_mesh('primitive_uv_sphere_add', mat('dome', srgb(222, 222, 214), 0.5), radius=1, segments=24, ring_count=12)
+        o = add_mesh('primitive_uv_sphere_add', mat('dome', KIT['white'], 0.45), bevel=False, radius=1, segments=32, ring_count=16)
         bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='DESELECT'); bpy.ops.object.mode_set(mode='OBJECT')
         for v in o.data.vertices: v.co.z = max(v.co.z, 0)
         made.append(o)
     elif kind == 'flag':
-        made.append(add_mesh('primitive_cylinder_add', mat('pole', srgb(224, 224, 220), 0.4, 0.6), radius=0.012, depth=0.55, location=(0, 0, 0.275)))
-        made.append(add_mesh('primitive_cube_add', mat('flag', srgb(232, 196, 90), 0.6), size=1, location=(0, -0.07, 0.48), scale=(0.006, 0.14, 0.09)))
+        made.append(add_mesh('primitive_cylinder_add', mat('pole', KIT['white'], 0.4, 0.6), bevel=False, radius=0.012, depth=0.55, location=(0, 0, 0.275)))
+        made.append(add_mesh('primitive_cube_add', mat('flag', KIT['yellow']), bevel=False, size=1, location=(0, -0.07, 0.48), scale=(0.006, 0.14, 0.09)))
     elif kind == 'dam':
-        concrete = mat('concrete', srgb(176, 174, 166), 0.85)
+        concrete, trim = mat('concrete', KIT['concrete']), mat('trim', KIT['concrete2'])
         made.append(add_mesh('primitive_cube_add', concrete, size=1, location=(0, 0, 0.17), scale=(0.24, 0.86, 0.34)))
-        made.append(add_mesh('primitive_cube_add', mat('lake', srgb(78, 150, 196), 0.15), size=1, location=(-0.26, 0, 0.14), scale=(0.3, 0.86, 0.28)))
-        made.append(add_mesh('primitive_cube_add', mat('spill', srgb(200, 230, 240), 0.2), size=1, location=(0.15, 0, 0.12), scale=(0.08, 0.2, 0.24)))
-        for dy in (-0.3, 0.3): made.append(add_mesh('primitive_cube_add', concrete, size=1, location=(0, dy, 0.38), scale=(0.2, 0.12, 0.08)))
+        made.append(add_mesh('primitive_cube_add', trim, size=1, location=(0, 0, 0.35), scale=(0.27, 0.88, 0.03)))
+        made.append(add_mesh('primitive_cube_add', mat('lake', KIT['water'], 0.12), bevel=False, size=1, location=(-0.26, 0, 0.14), scale=(0.3, 0.86, 0.28)))
+        made.append(add_mesh('primitive_cube_add', mat('spill', KIT['white'], 0.2), size=1, location=(0.15, 0, 0.12), scale=(0.08, 0.2, 0.24)))
+        for dy in (-0.3, 0.3): made.append(add_mesh('primitive_cube_add', trim, size=1, location=(0, dy, 0.4), scale=(0.2, 0.12, 0.08)))
     elif kind == 'basin':
-        made.append(add_mesh('primitive_cylinder_add', mat('concrete', srgb(196, 196, 190), 0.85), radius=0.2, depth=0.12, location=(0, 0, 0.06), vertices=32))
-        made.append(add_mesh('primitive_cylinder_add', mat('clear', srgb(84, 166, 206), 0.1), radius=0.17, depth=0.01, location=(0, 0, 0.115), vertices=32))
+        made.append(add_mesh('primitive_cylinder_add', mat('concrete', KIT['concrete']), radius=0.2, depth=0.12, location=(0, 0, 0.06), vertices=40))
+        made.append(add_mesh('primitive_cylinder_add', mat('clear', KIT['clear'], 0.08), bevel=False, radius=0.17, depth=0.01, location=(0, 0, 0.115), vertices=40))
+        made.append(add_mesh('primitive_cylinder_add', mat('steel', KIT['steel'], 0.5, 0.4), radius=0.012, depth=0.36, location=(0, 0, 0.125), rotation=(0, math.pi / 2, 0)))
     elif kind == 'adit':
-        wood = mat('timber', srgb(128, 92, 58), 0.8)
-        made.append(add_mesh('primitive_cube_add', mat('dark', srgb(18, 16, 16), 1), size=1, location=(0, 0.02, 0.1), scale=(0.16, 0.04, 0.2)))
+        wood = mat('timber', KIT['timber'])
+        made.append(add_mesh('primitive_cube_add', mat('dark', srgb(18, 16, 16), 1), bevel=False, size=1, location=(0, 0.02, 0.1), scale=(0.16, 0.04, 0.2)))
         for dx in (-0.1, 0.1): made.append(add_mesh('primitive_cube_add', wood, size=1, location=(dx, -0.01, 0.11), scale=(0.035, 0.035, 0.22)))
         made.append(add_mesh('primitive_cube_add', wood, size=1, location=(0, -0.01, 0.23), scale=(0.25, 0.04, 0.04)))
     elif kind == 'headframe':
-        wood = mat('timber', srgb(120, 86, 56), 0.8)
+        wood = mat('timber', KIT['timber2'])
         for dx, dy in ((-0.08, -0.08), (0.08, -0.08), (-0.08, 0.08), (0.08, 0.08)):
             leg = add_mesh('primitive_cube_add', wood, size=1, location=(dx * 0.7, dy * 0.7, 0.2), scale=(0.025, 0.025, 0.4))
             leg.rotation_euler = (dy * 0.6, -dx * 0.6, 0); made.append(leg)
-        made.append(add_mesh('primitive_cylinder_add', mat('wheel', srgb(70, 66, 62), 0.5, 0.5), radius=0.06, depth=0.02, location=(0, 0, 0.4), rotation=(math.pi / 2, 0, 0)))
+        for z in (0.12, 0.26): made.append(add_mesh('primitive_cube_add', wood, size=1, location=(0, 0, z), scale=(0.15, 0.15, 0.02)))
+        made.append(add_mesh('primitive_cylinder_add', mat('wheel', KIT['red'], 0.5, 0.3), radius=0.06, depth=0.02, location=(0, 0, 0.4), rotation=(math.pi / 2, 0, 0), vertices=24))
+        made.append(add_mesh('primitive_cube_add', mat('shed', KIT['concrete2']), size=1, location=(0.14, 0.12, 0.05), scale=(0.12, 0.1, 0.1)))
     elif kind == 'pumpjack':
-        dark = mat('steel', srgb(70, 66, 62), 0.5, 0.4)
-        made.append(add_mesh('primitive_cube_add', mat('slab', srgb(120, 116, 108), 0.9), size=1, location=(0, 0, 0.02), scale=(0.46, 0.2, 0.04)))
+        dark = mat('steel', KIT['steel'], 0.5, 0.4)
+        made.append(add_mesh('primitive_cube_add', mat('slab', KIT['concrete2']), size=1, location=(0, 0, 0.02), scale=(0.46, 0.2, 0.04)))
+        made.append(add_mesh('primitive_cube_add', mat('weight', KIT['orange']), size=1, location=(-0.17, 0, 0.13), scale=(0.07, 0.12, 0.09)))
         for dx in (-0.07, 0.07):
             leg = add_mesh('primitive_cylinder_add', dark, radius=0.014, depth=0.4, location=(dx / 2, 0, 0.19))
             leg.rotation_euler = (0, -math.atan2(dx, 0.38) * 0.5, 0); made.append(leg)
@@ -306,12 +331,12 @@ def render(key, look):
         if part.get('cross') or part.get('dome'):
             zmax = max((o.matrix_world @ v.co).z for o in meshes for v in o.data.vertices)
             if part.get('cross'):
-                red = mat('red', srgb(214, 64, 56), 0.5)
+                red = mat('red', KIT['red'], 0.5)
                 add_mesh('primitive_cube_add', red, size=1, location=(0, 0, zmax + 0.02), scale=(0.24, 0.07, 0.03))
                 add_mesh('primitive_cube_add', red, size=1, location=(0, 0, zmax + 0.02), scale=(0.07, 0.24, 0.03))
             else:
                 for o in make('dome'):
-                    o.data.materials[0] = mat('gold', srgb(226, 186, 96), 0.3, 0.7); o.scale = (0.14,) * 3; o.location = (0, 0, zmax)
+                    o.data.materials[0] = mat('gold', KIT['yellow'], 0.3, 0.7); o.scale = (0.14,) * 3; o.location = (0, 0, zmax)
     if key == 'mine-oil' and not TOP: meta['pivot'] = px(sc, cam, Vector((-0.05, 0, 0.4)))
     grade(look)
     os.makedirs(os.path.join(OUT, look), exist_ok=True)
@@ -326,5 +351,11 @@ for look in LOOKS:
         if ONLY and key not in ONLY: continue
         metas.setdefault(look, {})[key] = render(key, look)
         print('rendered', look, key, metas[look][key], flush=True)
-with open(os.path.join(OUT, 'meta-' + '-'.join(LOOKS) + ('-part' if ONLY else '') + '.json'), 'w') as f:
+# a partial run (--only) adds to the pieces earlier partial runs re-rendered, rather than forgetting them
+path = os.path.join(OUT, 'meta-' + '-'.join(LOOKS) + ('-part' if ONLY else '') + '.json')
+if ONLY and os.path.exists(path):
+    old = json.load(open(path))['looks']
+    for look, pieces in old.items():
+        for k, v in pieces.items(): metas.setdefault(look, {}).setdefault(k, v)
+with open(path, 'w') as f:
     json.dump({'ss': TOP_PX / 16 if TOP else SS, 'w': W, 'h': H, 'ax': W / 2, 'ay': AY, 'looks': metas}, f)

@@ -5,6 +5,7 @@ import { RES, RES_NAMES, RULES, UPGRADES, UPGRADE, POLICIES, SERVICE_CATS } from
 import { icon } from '/js/icons.js';
 import { IslandView, WorldView, civProgress, townLook, ISLE_PANEL } from '/js/island.js';
 import { Tour } from '/js/tutorial.js';
+import { SkySwoop } from '/js/skyswoop.js';
 
 // ---------- helpers ----------
 const $ = id => document.getElementById(id);
@@ -251,19 +252,28 @@ function buildStatic() {
     tip.style.left = e.clientX + 'px'; tip.style.top = e.clientY + 'px';
     tip.classList.add('on');
   };
+  const lifeTip = (hit, e) => {
+    const tip = $('hoverTip');
+    tip.innerHTML = esc(hit.label);
+    tip.style.left = e.clientX + 'px'; tip.style.top = e.clientY + 'px';
+    tip.classList.add('on');
+  };
   for (const [view, cv] of [[world, $('world')], [iso, $('iso')]]) {
     const at = e => { const r = cv.getBoundingClientRect(); return view.countryAt(e.clientX - r.left, e.clientY - r.top); };
     // in the close-up your own island is the ground you stand on: only the others answer the pointer
     const pick = e => { const id = view.drag ? -1 : at(e); return view === iso && id === S.view?.myId ? -1 : id; };
+    // in the close-up, the city itself answers: vehicles, boats and districts name themselves
+    const life = e => { if (view !== iso || view.drag) return null; const r = cv.getBoundingClientRect(); return iso.lifeAt(e.clientX - r.left, e.clientY - r.top); };
     cv.addEventListener('mousemove', e => {
-      const id = pick(e);
-      cv.classList.toggle('pointer', id >= 0);
-      tipFor(id, e);
+      const id = pick(e), hit = id < 0 ? life(e) : null;
+      cv.classList.toggle('pointer', id >= 0 || !!hit);
+      if (hit) lifeTip(hit, e); else tipFor(id, e);
       if (id !== S.hover) { S.hover = id; renderMap(); }
     });
-    cv.addEventListener('mouseleave', () => { S.hover = -1; $('hoverTip').classList.remove('on'); renderMap(); });
+    cv.addEventListener('mouseleave', () => { S.hover = -1; $('hoverTip').classList.remove('on'); if (view === iso) iso.clearHover(); renderMap(); });
     cv.addEventListener('click', e => {
       if (view.dragged) return;
+      if (view === iso) { const r = cv.getBoundingClientRect(); if (iso.pokeAt(e.clientX - r.left, e.clientY - r.top)) { closeCard(); return; } }
       const id = at(e);
       $('hoverTip').classList.remove('on');
       if (id >= 0 && id === S.view.myId) { if (view === world) openIsland(); else closeCard(); }
@@ -456,6 +466,8 @@ function openCard(id) { S.card = id; renderCard(); renderMap(); }
 function closeCard() { if (S.card == null) return; S.card = null; $('card').classList.add('hidden'); renderMap(); poke(); }
 function placeCard() {
   const card = $('card'), c = S.map.countries[S.card];
+  // the close-up shows your island alone: a neighbour's card sits at the left, under the title
+  if (S.island) { card.style.left = '24px'; card.style.top = clamp(innerWidth > 1000 ? 150 : 120, 16, innerHeight - card.offsetHeight - 16) + 'px'; return; }
   const [x, y] = toScreen(c.label.x, c.label.y);
   const w = card.offsetWidth, h = card.offsetHeight;
   let left = x + 60; if (left + w > innerWidth - 16) left = x - 60 - w;
@@ -465,70 +477,69 @@ function placeCard() {
 }
 
 // ---------- island close-up ----------
-// One continuous move: the world camera glides down onto your island, the close-up takes over in the
-// same place while the glide settles, and only then do its panels slide in. Closing runs it backwards.
+// The sky swoop (skyswoop.js) carries you between the world map and your island: the world camera punches
+// in toward your capital as clouds close over it, the close-up is swapped in behind full cover, and the
+// camera drops onto the island in three beats as the clouds part. Closing climbs back out the same way.
+// The swoop owns the clock; these hooks own the cameras and the page. Neither touches game state.
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const swoop = new SkySwoop($('swoop'));
 function isleBox() {
   // where the close-up puts your island: left of the side panel, in the band between title and chips
   const W = innerWidth, H = W > 1000 ? innerHeight : innerHeight * 0.46;
   return { x: 0, y: H * 0.2, w: W - ISLE_PANEL(W), h: H * 0.7 };
 }
-let isleSeq = 0;
+const setCam = (view, cam) => { view.fly = null; view.cam = { ...cam }; view.changed(); };
 function openIsland() {
-  if (!me() || S.island) return;
+  if (!me() || S.island || swoop.busy) return;
   if (S.drawer) closeDrawer();
   closeCard();
   S.island = true;
-  const seq = ++isleSeq, el = $('island'), box = isleBox(), id = S.view.myId;
-  if (!S.isleLeaving) S.worldCam = { ...world.cam };
+  const el = $('island'), id = S.view.myId;
+  S.worldCam = { ...world.cam };
   document.body.classList.add('island-flying');
   iso.setShape(S.map, id);
-  iso.goHome();
   renderIsland();
   renderMap();
-  el.style.setProperty('--fo', `${box.x + box.w / 2}px ${box.y + box.h / 2}px`);
-  el.classList.remove('hidden', 'leaving', 'show-ui');
-  iso.start();
-  const landed = () => {
-    if (seq !== isleSeq) return;
-    document.body.classList.remove('island-flying');
-    document.body.classList.add('island-open');
-    el.classList.add('show-map', 'show-ui');
-    renderDock();
-    setTimeout(() => { if (seq === isleSeq) world.stop(); }, 700);
-  };
-  if (reduceMotion()) { document.body.classList.add('island-handoff'); return landed(); }
-  world.flyTo(world.camFor(id, box), 950).then(landed);
-  // over the last part of the glide the map softens out of focus as the close-up sharpens in over it,
-  // so the camera never stops between the two
-  setTimeout(() => { if (seq === isleSeq) { document.body.classList.add('island-handoff'); el.classList.add('show-map'); } }, 600);
+  // the punch: toward your capital, about half way to where your island would fill the screen
+  const L = S.map.countries[id].label, cap = world.mapToWorld(L.x, L.y), fill = world.camFor(id, isleBox());
+  const punch = { cx: cap.x, cy: cap.y, w: clamp(world.cam.w * 0.4, fill.w * 0.55, fill.w * 1.2) };
+  swoop.descend({
+    punch: ms => ms ? world.flyTo(punch, ms, 'in') : setCam(world, punch),
+    // behind full cover: the close-up replaces the map, high over your island, with nothing else in sight
+    cover: () => {
+      el.classList.remove('hidden', 'show-ui'); el.classList.add('show-map');
+      document.body.classList.add('island-handoff');
+      iso.beginDescent(); iso.start();
+    },
+    drop: (n, ms) => iso.dropBeat(n, reduceMotion() ? 0 : ms),
+    // the last drop: the panels, chips and dock slide in as the camera settles
+    ui: () => {
+      document.body.classList.remove('island-flying');
+      document.body.classList.add('island-open');
+      el.classList.add('show-ui');
+      renderDock();
+    },
+  }).then(() => { if (S.island) world.stop(); });
 }
 function closeIsland() {
-  if (!S.island) return;
+  if (!S.island || swoop.busy) return;
   closeCard();
   S.island = false;
-  const seq = ++isleSeq, el = $('island');
+  const el = $('island');
+  iso.clearHover(); $('hoverTip').classList.remove('on');
   document.body.classList.remove('island-open');
   document.body.classList.add('island-flying');
-  el.classList.add('leaving'); el.classList.remove('show-ui');
-  world.start();
-  document.body.classList.remove('island-handoff');
-  S.isleLeaving = true;
-  const done = () => {
-    if (seq !== isleSeq) return;
-    S.isleLeaving = false;
-    document.body.classList.remove('island-flying');
-    el.classList.add('hidden'); el.classList.remove('leaving', 'show-map');
-    iso.stop(); poke();
-  };
+  el.classList.remove('show-ui');
   renderDock();
-  if (reduceMotion() || !S.worldCam) { if (S.worldCam) { world.cam = S.worldCam; world.changed(); } return done(); }
-  // the panels go first, then the close-up fades back into the map as the camera rises
-  setTimeout(() => {
-    if (seq !== isleSeq) return;
-    el.classList.remove('show-map');
-    world.flyTo(S.worldCam, 850).then(done);
-  }, 170);
+  swoop.ascend({
+    rise: ms => { if (ms) iso.rise(ms); },
+    cover: () => {
+      el.classList.add('hidden'); el.classList.remove('show-map');
+      document.body.classList.remove('island-handoff');
+      iso.stop(); world.start();
+    },
+    drop: ms => { if (S.worldCam) { if (ms) world.flyTo(S.worldCam, ms, 'out'); else setCam(world, S.worldCam); } },
+  }).then(() => { document.body.classList.remove('island-flying'); poke(); });
 }
 
 // ---------- news → toasts, year card ----------
