@@ -102,14 +102,20 @@ export function botTurn(game, c, profile, human) {
   if (n.fuelShort) { const left = buy('coal', n.fuelShort); if (left) askHuman('coal', left); }
 
   // 3. build, keeping a reserve; copper from others if needed
+  let asked = false;
   for (const id of profile.build) {
     if (c.upgrades.includes(id)) continue;
     const u = UPGRADE[id];
     if (c.gold - u.cost < RESERVE * 1.5) break;
-    if (c.stock.copper < u.copper) {
-      const left = buy('copper', u.copper - c.stock.copper);
-      if (left) { askHuman('copper', left); break; }
+    // buy whatever materials are missing, from the other rulers first
+    let short = false;
+    for (const [r, need] of Object.entries(u.mat || {})) {
+      if (c.stock[r] >= need) continue;
+      // a margin: low-quality goods arrive short
+      const left = buy(r, Math.ceil((need - c.stock[r]) * 1.7));
+      if (left) { if (!asked) { askHuman(r, left); asked = true; } short = true; break; }
     }
+    if (short) continue;   // try something it can make from what it has
     const r = act({ type: 'build', id });
     if (r.ok) break;          // one building a year
   }

@@ -46,7 +46,7 @@ export class Game {
       for (const r of ['coal', 'oil', 'copper']) reserves[r] = Math.round(r === spec ? R.reserves[r] * loc * tier.amount : R.otherReserve);
       const pop = Math.round(R.basePop * island.area / avgArea);
       const landUse = spec === 'agri' ? { agri: 100, coal: 0, oil: 0, copper: 0 } : { agri: 30, coal: 0, oil: 0, copper: 0, [spec]: 70 };
-      const stock = { agri: Math.round(pop * R.foodPerPop * R.startFoodYears), coal: 70, oil: 0, copper: 20 };
+      const stock = { agri: Math.round(pop * R.foodPerPop * R.startFoodYears), coal: 70, oil: 20, copper: 20 };
       stock[spec] += 100;
       return {
         id: i, playerId: p.id, playerName: p.name, name: island.name,
@@ -82,6 +82,8 @@ export class Game {
     this.addNews(null, `Year 1. Warming ${this.warming}, Climate ${this.climate}. Every nation runs on coal. Cool the planet in ${years} years, or everyone loses.`, 'year');
     // solo: the human player never runs out of gold or goods
     for (const id of settings.unlimited || []) { const c = this.countryOf(id); if (c) c.unlimited = true; }
+    for (const id of settings.bots || []) { const c = this.countryOf(id); if (c) c.bot = true; }
+    this.deadline = null;     // when this year's timer runs out (ms), if the room has one
     this.refill();
   }
 
@@ -140,7 +142,8 @@ export class Game {
   }
   cleanEnergy(c) { return c.upgrades.reduce((s, u) => s + (UPGRADE[u].clean || 0), 0); }
   eff(c, r) { return r === c.spec ? 1 : r === c.retrained ? R.retrainEff : r === 'agri' ? R.agriEff : R.otherEff; }
-  energyNeed(c, produced) { return c.pop * R.energyPerPop + produced * R.energyPerUnit; }
+  /** p: what is produced this year, by good */
+  energyNeed(c, p) { return c.pop * R.energyPerPop + RES.reduce((s, r) => s + (p[r] || 0) * R.energyPerUnit[r], 0); }
   gdpOf(c, produced) {
     const prod = produced ? RES.reduce((s, r) => s + produced[r] * R.refPrice[r], 0) : 0;
     return Math.round(prod + c.pop * R.taxPerPop);
@@ -188,6 +191,8 @@ export class Game {
     if (needAlive && !c.alive) return { error: 'Your country has collapsed. You can still chat.' };
     const fn = this['do_' + a.type];
     if (!fn) return { error: 'Unknown action.' };
+    // a finished year is locked in: only talking is still allowed (computer rulers still answer offers)
+    if (c.ready && !c.bot && !['chat', 'ready'].includes(a.type)) return { error: 'Your year is locked in. Wait for the next one.' };
     try { const res = fn.call(this, c, a) || { ok: true }; this.refill(); return res; }
     catch (e) { console.error(e); return { error: 'Something went wrong.' }; }
   }
@@ -219,8 +224,10 @@ export class Game {
     if (c.upgrades.includes(id)) return { error: 'Already built.' };
     if (u.ok && !u.ok(c)) return { error: `Requires: ${u.req}.` };
     if (c.gold < u.cost) return { error: `Not enough gold (need ${u.cost}).` };
-    if (c.stock.copper < u.copper) return { error: `Not enough copper (need ${u.copper}).` };
-    c.gold -= u.cost; c.stock.copper -= u.copper;
+    const mat = u.mat || {};
+    for (const r in mat) if (c.stock[r] < mat[r]) return { error: `Not enough ${RES_NAMES[r]} (need ${mat[r]}).` };
+    c.gold -= u.cost;
+    for (const r in mat) c.stock[r] -= mat[r];
     c.upgrades.push(id); c.buildCost += u.cost;
     this.addNews(c.id, `Built ${u.name}.`, 'good');
   }
@@ -282,6 +289,7 @@ export class Game {
     if (!from.alive) { o.status = 'cancelled'; return { error: 'That country has collapsed.' }; }
     if (!this.canAfford(from, o.give)) { o.status = 'failed'; return { error: `${from.name} no longer has what they offered.` }; }
     if (!this.canAfford(c, o.get)) return { error: 'You don’t have what they asked for.' };
+    o.q = { give: this.qualityOf(from, o.give), get: this.qualityOf(c, o.get) };
     this.transfer(from, c, o.give);
     this.transfer(c, from, o.get);
     o.status = 'accepted';
@@ -337,7 +345,9 @@ export class Game {
     if (log.length > 300) log.shift();
   }
   do_ready(c, { ready }) {
-    c.ready = !!ready;
+    if (!ready) return c.ready ? { error: 'Your year is locked in. It can’t be taken back.' } : { ok: true };
+    if (c.ready) return { ok: true };
+    c.ready = true;
     if (this.alive().every(x => x.ready)) this.resolveYear();
   }
   forceEndYear() { if (!this.over) { this.resolveYear(); this.refill(); } }
@@ -353,6 +363,12 @@ export class Game {
     return allowEmpty || !this.bundleEmpty(out) ? out : null;
   }
   bundleEmpty(b) { return Object.values(b).every(v => v === 0); }
+  /** The quality each good in a bundle arrives at: a seller's specialty at its real quality, the rest Normal. */
+  qualityOf(c, b) {
+    const out = {};
+    for (const r of RES) if (b[r] > 0) { const t = r === c.spec ? this.quality(c) : R.qualityTiers[1]; out[r] = { name: t.name, q: t.q }; }
+    return out;
+  }
   canAfford(c, b) { return c.gold >= b.gold && RES.every(r => c.stock[r] >= b[r]); }
   transfer(from, to, b) {
     from.gold -= b.gold; to.gold += b.gold;
@@ -421,7 +437,7 @@ export class Game {
       c.shortfall = 1 - food / foodNeed;
 
       // 3. Energy: clean energy first, then burn coal, then oil & gas
-      const need = this.energyNeed(c, produced);
+      const need = this.energyNeed(c, p);
       let energy = Math.min(this.cleanEnergy(c), need), co2 = 0;
       for (const f of ['coal', 'oil']) {
         const want = (need - energy) / R.fuel[f].energy;
@@ -458,9 +474,9 @@ export class Game {
       c.lastReport.env = f;
       const up = k => this.upSum(c, k), cut = k => Math.max(0, 1 - up(k));
       c.env.air += 2 + up('air') - co2 * 0.1 * pollMult * cut('airCut') - cd;
-      c.env.land += R.envHeal + up('land') - (p.coal * 0.04 + p.copper * 0.05) * pollMult * cut('mineCut') - (c.landUse.agri > 60 && !up('farmOk') ? 1 : 0) - cd
+      c.env.land += R.envHeal + up('land') - (p.coal * 0.04 + p.copper * 0.04) * pollMult * cut('mineCut') - (c.landUse.agri > 60 && !up('farmOk') ? 1 : 0) - cd
         - f.litterLand - f.fallout;
-      c.env.water += R.envHeal + up('water') - (p.copper * 0.05 + p.oil * 0.03) * pollMult * cut('waterCut') - cd
+      c.env.water += R.envHeal + up('water') - (p.copper * 0.04 + p.oil * 0.03) * pollMult * cut('waterCut') - cd
         - f.litterWater - f.fallout - f.runoff + f.sea;
       if (c.disaster) c.env[c.disaster.env] -= SEVERITY[c.disaster.severity].envHit;
       for (const k in c.env) c.env[k] = r1(clamp(c.env[k], 0, 100));
@@ -584,6 +600,7 @@ export class Game {
       id: c.id, name: c.name, playerName: c.playerName, alive: c.alive, cause: c.cause, elimYear: c.elimYear,
       pop: c.pop, gdp: c.gdp, poverty: c.poverty, emissions: Math.round(c.lastCo2), living: Math.round(this.living(c)),
       rating: this.rating(c) === null ? null : r1(this.rating(c)),
+      spec: c.spec, quality: this.quality(c).name,
       disaster: c.disaster ? { type: c.disaster.type, name: c.disaster.name, severity: c.disaster.severity, left: this.disasterLeft(c.disaster), deadline: c.disaster.deadline, collapse: c.disaster.collapse } : null,
       ready: c.ready,
     });
@@ -610,8 +627,8 @@ export class Game {
         forecast: {
           produced: Object.fromEntries(RES.map(r => [r, Math.round(p[r])])),
           foodNeed: Math.round(me.pop * R.foodPerPop),
-          energyNeed: Math.round(this.energyNeed(me, produced)),
-          co2: Math.round(Math.max(0, this.energyNeed(me, produced) - this.cleanEnergy(me))),
+          energyNeed: Math.round(this.energyNeed(me, p)),
+          co2: Math.round(Math.max(0, this.energyNeed(me, p) - this.cleanEnergy(me))),
         },
         envFactors: this.envFactors(me),
         lastReport: me.lastReport, trend: me.trend || [],
@@ -623,13 +640,16 @@ export class Game {
     for (const ch of visibleChannels) chats[ch] = (this.chats[ch] || []).slice(-150);
     return {
       seed: this.seed, players: this.N, year: this.year, years: this.settings.years, hold: this.settings.hold,
+      deadline: this.over ? null : this.deadline, now: Date.now(),
       warming: this.warming, climate: this.climate, holdStreak: this.holdStreak,
       emergency: this.warming >= R.emergencyAt, allowance: this.allowance(),
       targets: { warming: R.winWarming, climate: R.winClimate, emergencyAt: R.emergencyAt },
       history: this.history,
       me: mine, myId: me ? me.id : null, allies,
       countries,
-      trades: me ? this.trades.filter(t => (t.from === me.id || t.to === me.id || (t.public && t.status === 'pending')) && (t.status === 'pending' || t.year >= this.year - 1)).slice(-50) : [],
+      trades: me ? this.trades.filter(t => (t.from === me.id || t.to === me.id || (t.public && t.status === 'pending'))
+        && (t.status === 'pending' || (t.status === 'accepted' && t.year >= this.year - 1))).slice(-50)
+        .map(t => ({ ...t, q: t.q || { give: this.qualityOf(this.countries[t.from], t.give), get: this.qualityOf(t.to != null ? this.countries[t.to] : me, t.get) } })) : [],
       allyRequests: me ? this.allyRequests.filter(r => r.to === me.id || r.from === me.id) : [],
       chats,
       news: this.news.filter(n => n.to === null || (me && n.to === me.id)).slice(-120),

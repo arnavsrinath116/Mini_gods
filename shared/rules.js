@@ -35,7 +35,7 @@ export const RULES = {
   goldMine: [0, 60],             // gold mined per year (varies by country)
 
   // Production
-  yield: { agri: 20, coal: 8, oil: 6, copper: 4 },   // per 10k workers at 100% land
+  yield: { agri: 20, coal: 10, oil: 6, copper: 5 },   // per 10k workers at 100% land
   refPrice: { agri: 4.5, coal: 7, oil: 11, copper: 16 }, // used for GDP and resource contributions
   reserves: { coal: 1500, oil: 1200, copper: 900 },  // starting deposits of your specialty (× location)
   otherReserve: 100,             // small deposits of everything else
@@ -59,7 +59,8 @@ export const RULES = {
   foodPerPop: 0.1,               // agriculture per 1,000 people per year
   spoil: 0.15,                   // share of leftover food that spoils each year
   energyPerPop: 0.04,
-  energyPerUnit: 0.15,           // energy needed per unit produced
+  // energy needed per unit produced: a ton of grain takes far less power than a ton of copper
+  energyPerUnit: { agri: 0.05, coal: 0.15, oil: 0.15, copper: 0.12 },
   fuel: { coal: { energy: 1, co2: 1.0 }, oil: { energy: 1.5, co2: 0.6 } },
 
   // Global crises
@@ -96,6 +97,11 @@ export const DISASTERS = [
   { id: 'spill',    name: 'Toxic spill',                     env: 'water' },
 ];
 
+// What each building is made of. Every good builds something, so no one specialty holds the rest
+// hostage: food feeds the builders of schools, clinics and new forests; coal makes the steel and
+// concrete for dams and scrubbers; oil & gas paves roads and fuels the fleets; copper wires the grid.
+export const MATERIALS = ['agri', 'coal', 'oil', 'copper'];
+
 // 7 categories × 3 options. Every option can be built, in any order (some need another first).
 // What an upgrade can do, every year once built:
 //   air / land / water: that much cleaner          clean: clean energy
@@ -104,74 +110,74 @@ export const DISASTERS = [
 //   runoffCut: this share less dirty land washing into the water     farmOk: heavy farming no longer wears the soil
 //   seaGuard: dirty water from other islands no longer drifts to your coast
 export const UPGRADES = [
-  { id: 'solar', cat: 'Energy', name: 'Solar + wind farms', cost: 1500, copper: 15, clean: 25,
+  { id: 'solar', cat: 'Energy', name: 'Solar + wind farms', cost: 1500, mat: { copper: 15 }, clean: 25,
     fx: [['energy', '+25']],
     desc: '+25 clean energy. Cheap, but small output.' },
-  { id: 'hydro', cat: 'Energy', name: 'Hydroelectric dam', cost: 3000, copper: 25, clean: 60,
+  { id: 'hydro', cat: 'Energy', name: 'Hydroelectric dam', cost: 3000, mat: { coal: 40 }, clean: 60,
     fx: [['energy', '+60']],
     desc: '+60 clean energy.', req: 'Water quality 40+', ok: c => c.env.water >= 40 },
-  { id: 'nuclear', cat: 'Energy', name: 'Nuclear plant', cost: 7000, copper: 40, clean: 160,
+  { id: 'nuclear', cat: 'Energy', name: 'Nuclear plant', cost: 7000, mat: { copper: 25, coal: 30 }, clean: 160,
     fx: [['energy', '+160']],
     desc: '+160 clean energy. Huge output.', req: '1.2M people + University',
     ok: c => c.pop >= 1200 && c.upgrades.includes('university') },
 
-  { id: 'schools', cat: 'Education', name: 'Public schools', cost: 1200, copper: 0, prod: 0.08,
+  { id: 'schools', cat: 'Education', name: 'Public schools', cost: 1200, mat: { agri: 40 }, prod: 0.08,
     fx: [['people', '+8% work'], ['land', '−60% litter']],
     desc: '+8% worker productivity. Taught people stop littering (−60% litter). Coal countries can retrain workers.' },
-  { id: 'colleges', cat: 'Education', name: 'Technical colleges', cost: 2500, copper: 10, output: 0.15,
+  { id: 'colleges', cat: 'Education', name: 'Technical colleges', cost: 2500, mat: { coal: 15, copper: 5 }, output: 0.15,
     fx: [['factory', '+15% output'], ['land', '−20% litter']],
     desc: '+15% mining and farming output. −20% litter.' },
-  { id: 'university', cat: 'Education', name: 'University', cost: 4500, copper: 20, prod: 0.08,
+  { id: 'university', cat: 'Education', name: 'University', cost: 4500, mat: { copper: 15, oil: 10 }, prod: 0.08,
     fx: [['people', '+8% work'], ['energy', 'Nuclear'], ['land', '−20% litter']],
     desc: '+8% productivity. Unlocks nuclear power. −20% litter: no one litters any more.' },
 
-  { id: 'clinics', cat: 'Health', name: 'Clinics', cost: 1200, copper: 0, growth: 0.005,
+  { id: 'clinics', cat: 'Health', name: 'Clinics', cost: 1200, mat: { agri: 40 }, growth: 0.005,
     fx: [['people', '+0.5% growth']],
     desc: 'Population grows faster (+0.5%/yr).' },
-  { id: 'hospitals', cat: 'Health', name: 'Hospitals', cost: 2500, copper: 10, prod: 0.08,
+  { id: 'hospitals', cat: 'Health', name: 'Hospitals', cost: 2500, mat: { oil: 20 }, prod: 0.08,
     fx: [['people', '+8% work']],
     desc: 'Healthier, stronger workers (+8% productivity).' },
-  { id: 'cleanwater', cat: 'Health', name: 'Clean water program', cost: 3500, copper: 15, water: 3,
+  { id: 'cleanwater', cat: 'Health', name: 'Clean water program', cost: 3500, mat: { coal: 15, copper: 5 }, water: 3,
     fx: [['water', '+3']],
     desc: 'Water quality +3 every year.' },
 
-  { id: 'roads', cat: 'Infrastructure', name: 'Roads & ports', cost: 1500, copper: 15, tax: 0.1,
+  { id: 'roads', cat: 'Infrastructure', name: 'Roads & ports', cost: 1500, mat: { oil: 30 }, tax: 0.1,
     fx: [['gold', '+10% tax'], ['gold', '−10% costs']],
     desc: '+10% taxes, −10% running costs.' },
-  { id: 'watertreat', cat: 'Infrastructure', name: 'Water treatment', cost: 2500, copper: 15, water: 3,
+  { id: 'watertreat', cat: 'Infrastructure', name: 'Water treatment', cost: 2500, mat: { coal: 20 }, water: 3,
     fx: [['water', '+3']],
     desc: 'Water quality +3 every year.' },
-  { id: 'transit', cat: 'Infrastructure', name: 'Public transport & filters', cost: 3000, copper: 20, air: 3,
+  { id: 'transit', cat: 'Infrastructure', name: 'Public transport & filters', cost: 3000, mat: { oil: 15, copper: 10 }, air: 3,
     fx: [['air', '+3']],
     desc: 'Air quality +3 every year.' },
 
-  { id: 'forests', cat: 'Clean air', name: 'Reforestation', cost: 1000, copper: 0, air: 2, land: 1,
+  { id: 'forests', cat: 'Clean air', name: 'Reforestation', cost: 1000, mat: { agri: 50 }, air: 2, land: 1,
     fx: [['air', '+2'], ['land', '+1']],
     desc: 'Plant new forests: air +2 and land +1 every year. Your island grows more trees.' },
-  { id: 'scrubbers', cat: 'Clean air', name: 'Smokestack scrubbers', cost: 2400, copper: 15, airCut: 0.35,
+  { id: 'scrubbers', cat: 'Clean air', name: 'Smokestack scrubbers', cost: 2400, mat: { coal: 25 }, airCut: 0.35,
     fx: [['air', '−35% smoke']],
     desc: 'Burning coal, oil and gas dirties the air 35% less. The smoke turns pale.' },
-  { id: 'evs', cat: 'Clean air', name: 'Electric vehicles', cost: 4500, copper: 30, air: 4,
+  { id: 'evs', cat: 'Clean air', name: 'Electric vehicles', cost: 4500, mat: { copper: 25, oil: 10 }, air: 4,
     fx: [['air', '+4']],
     desc: 'Air +4 every year: cars and buses run on clean power.', req: 'Solar + wind farms', ok: c => c.upgrades.includes('solar') },
 
-  { id: 'recycling', cat: 'Clean land', name: 'Recycling centres', cost: 1200, copper: 5, land: 1, litterCut: 0.4,
+  { id: 'recycling', cat: 'Clean land', name: 'Recycling centres', cost: 1200, mat: { oil: 15 }, land: 1, litterCut: 0.4,
     fx: [['land', '+1'], ['land', '−40% litter']],
     desc: '−40% litter, and land +1 every year: rubbish is sorted and reused.' },
-  { id: 'reclaim', cat: 'Clean land', name: 'Mine reclamation', cost: 2800, copper: 10, land: 1, mineCut: 0.5,
+  { id: 'reclaim', cat: 'Clean land', name: 'Mine reclamation', cost: 2800, mat: { agri: 40, coal: 10 }, land: 1, mineCut: 0.5,
     fx: [['land', '+1'], ['land', '−50% mine dirt']],
     desc: 'Mining dirties the land 50% less, and worked-out pits are replanted. Land +1 every year.' },
-  { id: 'regen', cat: 'Clean land', name: 'Regenerative farming', cost: 3600, copper: 10, land: 3, runoffCut: 0.3, farmOk: true,
+  { id: 'regen', cat: 'Clean land', name: 'Regenerative farming', cost: 3600, mat: { agri: 60 }, land: 3, runoffCut: 0.3, farmOk: true,
     fx: [['land', '+3'], ['water', '−30% runoff'], ['agri', 'No soil wear']],
     desc: 'Land +3 every year. Heavy farming no longer wears out the soil, and 30% less runoff.', req: 'Technical colleges', ok: c => c.upgrades.includes('colleges') },
 
-  { id: 'wetlands', cat: 'Clean water', name: 'Wetlands & mangroves', cost: 1500, copper: 0, water: 2, runoffCut: 0.5,
+  { id: 'wetlands', cat: 'Clean water', name: 'Wetlands & mangroves', cost: 1500, mat: { agri: 40 }, water: 2, runoffCut: 0.5,
     fx: [['water', '+2'], ['water', '−50% runoff']],
     desc: 'Water +2 every year, and reeds along your coast catch half the runoff from the land.' },
-  { id: 'wastewater', cat: 'Clean water', name: 'Industrial wastewater filters', cost: 2600, copper: 15, waterCut: 0.5,
+  { id: 'wastewater', cat: 'Clean water', name: 'Industrial wastewater filters', cost: 2600, mat: { copper: 10, oil: 10 }, waterCut: 0.5,
     fx: [['water', '−50% mine dirt']],
     desc: 'Mines and oil wells dirty the water 50% less.' },
-  { id: 'oceanclean', cat: 'Clean water', name: 'Ocean cleanup fleet', cost: 5000, copper: 25, water: 4, seaGuard: true,
+  { id: 'oceanclean', cat: 'Clean water', name: 'Ocean cleanup fleet', cost: 5000, mat: { oil: 30, copper: 10 }, water: 4, seaGuard: true,
     fx: [['water', '+4'], ['shield', 'Blocks dirty sea']],
     desc: 'Water +4 every year. Boats sweep your sea clean, and dirty water from other islands no longer drifts to your coast.', req: 'Roads & ports', ok: c => c.upgrades.includes('roads') },
 ];

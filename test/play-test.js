@@ -4,7 +4,7 @@
 import { spawn } from 'child_process';
 import { io } from 'socket.io-client';
 import assert from 'assert/strict';
-import { UPGRADES } from '../shared/rules.js';
+import { UPGRADES, RES } from '../shared/rules.js';
 
 const PORT = 3999 + Math.floor(Math.random() * 500);
 const URL = `http://localhost:${PORT}`;
@@ -56,6 +56,8 @@ try {
   ok(A.lobby.hostId === A.lobby.you, 'A is host');
   ok((await emit(A.s, 'room:start', {})).ok, 'host started game');
   await until(() => A.view && B.view && C.view, 'game state for all');
+  ok(A.view.deadline > A.view.now + 170000, 'a multiplayer year has a 3 minute timer');
+  ok(A.view.countries.every(c => c.spec && c.quality), 'everyone can see each specialty and its quality');
 
   // ---- Secrets ----
   const [a, b, c] = [A, B, C].map(x => x.view.myId);
@@ -182,6 +184,34 @@ try {
     ok(after(['wastewater']).water >= plain.water, 'wastewater filters never hurt');
     ok(after(['oceanclean'], dirtySea).water > after([], dirtySea).water + 4, 'the cleanup fleet keeps dirty seas away');
     ok(UPGRADES.filter(u => ['Clean air', 'Clean land', 'Clean water'].includes(u.cat)).length === 9, 'three clean-up upgrades for air, land and water');
+  }
+
+  // every good builds something, a finished year is locked in, and offers show their quality
+  {
+    const { Game } = await import('../server/game.js');
+    ok(RES.every(r => UPGRADES.filter(u => u.mat?.[r]).length >= 5), 'every good is needed for at least 5 buildings');
+    ok(!UPGRADES.some(u => 'copper' in u && typeof u.copper === 'number'), 'copper is no longer the only building material');
+    const g = new Game([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }], { bots: ['c'] });
+    const [a, b, c] = g.countries;
+    a.gold = 99999; a.stock.agri = 0;
+    ok(/Agriculture/.test(g.act('a', { type: 'build', id: 'schools' }).error || ''), 'schools need food for the builders');
+    a.stock.agri = 100;
+    ok(g.act('a', { type: 'build', id: 'schools' }).ok && a.stock.agri === 60, 'building uses up its materials');
+    b.stock.coal = 500;
+    const offer = g.act('a', { type: 'offerTrade', to: b.id, give: { gold: 10 }, get: { coal: 5 } });
+    const seen = g.viewFor('a').trades.find(t => t.id === offer.id);
+    ok(seen.q.get.coal?.name === (b.spec === 'coal' ? g.quality(b).name : 'Normal'), 'an offer shows the quality of the goods');
+    g.act('b', { type: 'respondTrade', id: offer.id, accept: false });
+    ok(!g.viewFor('a').trades.some(t => t.id === offer.id), 'a declined offer leaves the list');
+    ok(g.act('a', { type: 'ready', ready: true }).ok, 'end the year');
+    ok(/locked in/.test(g.act('a', { type: 'build', id: 'solar' }).error || ''), 'no changes after ending the year');
+    ok(/locked in/.test(g.act('a', { type: 'ready', ready: false }).error || ''), 'ending the year cannot be taken back');
+    ok(g.act('a', { type: 'chat', channel: 'public', text: 'hi' }).ok, 'you can still chat while locked in');
+    const o2 = g.act('a', { type: 'offerTrade', to: c.id, give: {}, get: {} });
+    ok(o2.error, 'locked-in players cannot send offers');
+    const o3 = g.act('b', { type: 'offerTrade', to: c.id, give: { gold: 5 }, get: {} });
+    g.act('c', { type: 'ready', ready: true });
+    ok(g.act('c', { type: 'respondTrade', id: o3.id, accept: true }).ok, 'computer rulers still answer offers after ending their year');
   }
 
   console.log(`\n✅ All ${checks} checks passed.`);

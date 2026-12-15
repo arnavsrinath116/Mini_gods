@@ -43,8 +43,13 @@ function toast(msg, kind = '') {
 function act(type, data = {}) {
   return new Promise(res => socket.emit('game:action', { type, ...data }, r => { if (r?.error) toast(r.error, 'err'); res(r || {}); }));
 }
-function goods(b) {
-  const parts = KEYS.filter(k => b[k] > 0).map(k => `<span>${icon(k)}${fmt(b[k])}</span>`);
+/** Low / Normal / High: how much a delivered good is really worth. */
+const QMULT = Object.fromEntries(RULES.qualityTiers.map(t => [t.name, t.q]));
+const qTag = name => name ? `<em class="q q-${name.toLowerCase()}" title="${name} quality: each unit is worth ×${QMULT[name]}">${name}</em>` : '';
+/** Your year is locked in (or over): nothing can be changed until the next one. */
+const frozen = () => { const m = me(); return !m || !m.alive || !!S.view?.over || !!m.ready; };
+function goods(b, q = {}) {
+  const parts = KEYS.filter(k => b[k] > 0).map(k => `<span>${icon(k)}${fmt(b[k])}${k !== 'gold' ? qTag(q[k]?.name) : ''}</span>`);
   return parts.length ? `<span class="goods">${parts.join('')}</span>` : '<span class="faint">nothing</span>';
 }
 
@@ -102,6 +107,7 @@ function applyState(view) {
   const first = !S.view || S.view.seed !== view.seed;
   const prev = S.view;
   S.view = view;
+  S.skew = (view.now || Date.now()) - Date.now();
   show('game');
   if (first) setupGame();
   loading.hide();
@@ -152,8 +158,9 @@ function renderLobby() {
   $('lobbyPlayers').innerHTML = L.players.map(p =>
     `<li class="${p.id === L.hostId ? 'host' : ''}"><span class="dot ${p.connected ? '' : 'off'}"></span>${esc(p.name)}${p.id === L.you ? ' <span class="faint">(you)</span>' : ''}</li>`).join('');
   $('lobbySettings').innerHTML = host
-    ? `<div class="seg">${[30, 15].map(y => `<button data-years="${y}" class="${L.settings.years === y ? 'on' : ''}">${y === 30 ? '30 years · full' : '15 years · quick'}</button>`).join('')}</div>`
-    : `<span class="dim">${L.settings.years}-year game</span>`;
+    ? `<div class="seg">${[30, 15].map(y => `<button data-years="${y}" class="${L.settings.years === y ? 'on' : ''}">${y === 30 ? '30 years · full' : '15 years · quick'}</button>`).join('')}</div>
+       <div class="seg timer-seg" title="When the timer runs out the year ends for everyone">${icon('hourglass')}${[0, 60, 120, 180, 300].map(t => `<button data-timer="${t}" class="${(L.settings.timer || 0) === t ? 'on' : ''}">${t ? t / 60 + ' min' : 'No timer'}</button>`).join('')}</div>`
+    : `<span class="dim">${L.settings.years}-year game · ${L.settings.timer ? L.settings.timer / 60 + ' minutes a year' : 'no timer'}</span>`;
   const enough = L.players.length >= L.minPlayers;
   $('startBtn').classList.toggle('hidden', !host);
   $('startBtn').disabled = !enough;
@@ -161,7 +168,11 @@ function renderLobby() {
     ? (enough ? `${L.players.length} rulers ready. Begin when everyone is in.` : `Waiting for at least ${L.minPlayers} players (${L.players.length} so far)…`)
     : 'Waiting for the host to begin…';
 }
-$('lobbySettings').addEventListener('click', e => { const b = e.target.closest('[data-years]'); if (b) socket.emit('room:settings', { years: Number(b.dataset.years) }); });
+$('lobbySettings').addEventListener('click', e => {
+  const b = e.target.closest('[data-years]'), t = e.target.closest('[data-timer]');
+  if (b) socket.emit('room:settings', { years: Number(b.dataset.years) });
+  if (t) socket.emit('room:settings', { timer: Number(t.dataset.timer) });
+});
 $('startBtn').onclick = () => socket.emit('room:start', {}, r => r?.error && toast(r.error, 'err'));
 $('leaveBtn').onclick = () => socket.emit('room:leave', {}, () => { clearSession(); S.lobby = null; show('home'); });
 
@@ -225,6 +236,7 @@ function buildStatic() {
   $('drawerClose').innerHTML = icon('close');
   $('islandBack').innerHTML = icon('back') + 'World';
   $('chatSend').innerHTML = icon('send');
+  document.querySelector('.drawer-body').insertAdjacentHTML('afterbegin', '<div class="locked-note hidden" id="lockedNote2"></div>');
   $('dock').innerHTML = [
     ['nation', 'crown', 'Nation'], ['trade', 'trade', 'Trade', 'bTrade'], ['fund', 'fund', 'Crisis'],
     ['chat', 'chat', 'Chat', 'bChat'], ['chronicle', 'scroll', 'Chronicle', 'bNews'],
@@ -283,11 +295,12 @@ function buildStatic() {
   // policies
   $('policies').innerHTML = Object.entries(POLICIES).map(([k, p]) =>
     `<div class="policy" title="${esc(p.help)}"><div class="pn">${esc(p.name)}</div><div class="seg" data-pol="${k}">${Object.entries(p.options).map(([v, n]) => `<button data-val="${v}">${n}<small>${p.fx[v] || '–'}</small></button>`).join('')}</div></div>`).join('')
-    + `<label class="toggle" title="Buyers see the real quality when goods arrive."><input type="checkbox" id="pol-cut"><span><b>Cut corners</b><span class="fine">+30% specialty · lower quality · +20% dirt</span></span></label>`;
+;
   $('policies').addEventListener('click', e => {
     const b = e.target.closest('[data-val]'); if (!b) return;
     act('setPolicy', { key: b.parentElement.dataset.pol, value: b.dataset.val });
   });
+  $('qualityBlock').innerHTML = `<div id="qualityNow"></div><label class="toggle" title="Buyers see the lower quality on your offers."><input type="checkbox" id="pol-cut"><span><b>Cut corners</b><span class="fine">+30% specialty · one quality step lower · +20% dirt</span></span></label>`;
   $('pol-cut').onchange = e => act('setPolicy', { key: 'cutCorners', value: e.target.checked });
   document.querySelector('.island-panel').addEventListener('click', e => {
     const b = e.target.closest('[data-itab]'); if (!b) return;
@@ -348,7 +361,7 @@ async function onClick(e) {
   if (open) { const k = open.dataset.open; return k !== 'nation' ? toggleDrawer(k) : !S.island ? openIsland() : S.drawer ? closeDrawer() : closeIsland(); }
   if (e.target.closest('#helpBtn')) return startTour();
   if (e.target.closest('#menuBtn')) return toggleMenu();
-  if (e.target.closest('#readyBtn')) return act('ready', { ready: !me()?.ready });
+  if (e.target.closest('#readyBtn')) return endYear();
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act, id = Number(b.dataset.id);
   switch (a) {
@@ -390,6 +403,31 @@ async function onClick(e) {
     case 'close-ending': S.endClosed = true; renderEnding(); break;
   }
 }
+// Ending your year locks it in, so it takes a second click to be sure
+let confirmTimer = null;
+function endYear() {
+  const m = me(); if (!m || m.ready || !m.alive) return;
+  if (!S.confirmEnd) {
+    S.confirmEnd = true; renderHud();
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => { S.confirmEnd = false; renderHud(); }, 4000);
+    return;
+  }
+  S.confirmEnd = false; clearTimeout(confirmTimer);
+  act('ready', { ready: true });
+}
+// the year timer: counts down every second
+function tickTimer() {
+  const el = $('yearTimer'), v = S.view; if (!el || !v) return;
+  if (!v.deadline || v.over) { el.classList.add('hidden'); return; }
+  const left = Math.max(0, Math.ceil((v.deadline - Date.now() - (S.skew || 0)) / 1000));
+  el.classList.remove('hidden');
+  el.classList.toggle('urgent', left <= 30);
+  el.innerHTML = `${icon('hourglass')}<b>${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</b>`;
+  el.title = 'When the timer runs out the year ends for everyone, ready or not.';
+}
+setInterval(tickTimer, 1000);
+
 function toggleMenu() {
   const m = $('menu');
   if (!m.classList.contains('hidden')) return m.classList.add('hidden');
@@ -514,6 +552,10 @@ function yearCard(prev) {
 function renderGame() {
   if (!S.view || !S.map) return;
   const v = S.view, m = me();
+  const left = v.countries.filter(c => c.alive && !c.ready).length;
+  const note = m?.ready && m.alive && !v.over ? `${icon('lock')}<span><b>Year ${v.year} locked in</b> · waiting for ${left} more ${left === 1 ? 'ruler' : 'rulers'}</span>` : '';
+  for (const id of ['lockedNote', 'lockedNote2']) { const el = $(id); if (el) { el.innerHTML = note; el.classList.toggle('hidden', !note || (id === 'lockedNote2' && !['trade', 'fund'].includes(S.drawer))); } }
+  document.body.classList.toggle('locked', !!note);
   document.body.classList.toggle('dead', !!m && !m.alive);
   renderMap(); renderMarkers(); renderHud(); renderDock();
   if (S.card != null) renderCard();
@@ -550,8 +592,9 @@ function renderMarkers() {
   $('markers').innerHTML = v.countries.map(c => {
     const L = S.map.countries[c.id].label, [x, y] = world.mapToScreen(L.x, L.y);
     if (!c.alive) return `<div class="marker dead" style="left:${x}px;top:${y - 58}px">${icon('skull')}</div>`;
-    if (c.disaster) return `<div class="marker disaster ${c.disaster.collapse ? 'collapse' : ''}" style="left:${x}px;top:${y - 62}px" title="${esc(c.disaster.name)}">${icon(c.disaster.collapse ? 'fire' : 'alert')}</div>`;
-    return '';
+    const pin = S.island ? '' : `<div class="marker pin ${c.id === v.myId ? 'mine' : ''}" style="left:${x}px;top:${y + 8}px">${icon(c.spec)}<span>${SPEC_TEXT[c.spec]}</span>${qTag(c.quality)}${c.ready && !v.over ? icon('lock', 'done') : ''}</div>`;
+    if (c.disaster) return pin + `<div class="marker disaster ${c.disaster.collapse ? 'collapse' : ''}" style="left:${x}px;top:${y - 62}px" title="${esc(c.disaster.name)}">${icon(c.disaster.collapse ? 'fire' : 'alert')}</div>`;
+    return pin;
   }).join('');
 }
 
@@ -573,8 +616,14 @@ function renderHud() {
     + (v.emergency && !v.over ? '<span class="emerg">Emergency · gifts ×2</span>' : v.holdStreak ? `<span class="hold">On target ${v.holdStreak}/${v.hold}</span>` : '');
   const alive = v.countries.filter(c => c.alive), readyN = alive.filter(c => c.ready).length;
   if (!m?.alive || v.over) { $('endTurn').innerHTML = ''; return; }
-  $('endTurn').innerHTML = `<button class="seal ${m.ready ? 'waiting' : ''}" id="readyBtn" title="${m.ready ? 'Click to take your turn back' : 'Finish your year'}">${icon(m.ready ? 'hourglass' : 'check')}<b>${m.ready ? 'Waiting' : 'End Year'}</b><small>${readyN}/${alive.length} ready</small></button>
+  const seal = m.ready
+    ? `<button class="seal waiting" id="readyBtn" disabled title="Your year is locked in. The next one starts when everyone is ready${v.deadline ? ' or the timer runs out' : ''}.">${icon('lock')}<b>Locked in</b><small>${readyN}/${alive.length} ready</small></button>`
+    : S.confirmEnd
+      ? `<button class="seal confirm" id="readyBtn" title="You can't change anything after this until next year">${icon('lock')}<b>Lock in?</b><small>Click again</small></button>`
+      : `<button class="seal" id="readyBtn" title="Finish your year. It locks in your choices.">${icon('check')}<b>End Year</b><small>${readyN}/${alive.length} ready</small></button>`;
+  $('endTurn').innerHTML = `<div id="yearTimer" class="year-timer glass hidden"></div>${seal}
     <div class="ready-dots glass">${alive.map(c => `<i class="${c.ready ? 'on' : ''}" title="${esc(c.playerName)}${c.ready ? ' is ready' : ' is still playing'}"></i>`).join('')}</div>`;
+  tickTimer();
 }
 function renderDock() {
   const v = S.view; if (!v) return;
@@ -596,11 +645,10 @@ function disasterAlert(c, mine) {
   const when = d.collapse ? `Collapsing (year ${d.collapse} of ${RULES.collapseYears}). Fixing it now costs 1.5×.` : `${d.deadline} year${d.deadline === 1 ? '' : 's'} left to fix it, or the nation collapses.`;
   let actions = '';
   const m = me();
-  if (mine && c.alive) actions = `<div class="actions"><button class="btn danger sm" data-act="pay">Pay ${fmt(Math.min(d.left, c.gold))} gold${d.left > c.gold ? ' (all you have)' : ''}</button><span class="fine">${fmt(d.left)} needed</span></div>`;
-  else if (m?.alive && c.alive && !S.view.over) actions = `<div class="actions"><input id="aidAmount" type="number" min="1" placeholder="Gold" value="${esc(S.aid)}"><button class="btn sm" data-act="aid" data-id="${c.id}">${icon('heart')}Send aid</button><span class="fine">${fmt(d.left)} needed</span></div>`;
+  if (mine && c.alive) actions = `<div class="actions"><button class="btn danger sm" data-act="pay" ${frozen() ? 'disabled' : ''}>Pay ${fmt(Math.min(d.left, c.gold))} gold${d.left > c.gold ? ' (all you have)' : ''}</button><span class="fine">${fmt(d.left)} needed</span></div>`;
+  else if (m?.alive && c.alive && !S.view.over) actions = `<div class="actions"><input id="aidAmount" type="number" min="1" placeholder="Gold" value="${esc(S.aid)}"><button class="btn sm" data-act="aid" data-id="${c.id}" ${frozen() ? 'disabled' : ''}>${icon('heart')}Send aid</button><span class="fine">${fmt(d.left)} needed</span></div>`;
   return `<div class="alert ${d.collapse ? 'critical' : ''}"><div class="t">${icon(d.collapse ? 'fire' : 'alert')}${esc(d.name)} · ${d.severity}</div><div class="d">${when}</div>${actions}</div>`;
 }
-const stars = r => r == null ? '<span class="faint">No sales yet</span>' : `<span class="stars">${'★'.repeat(r < 0.8 ? 1 : r < 1.15 ? 2 : 3)}${'☆'.repeat(r < 0.8 ? 2 : r < 1.15 ? 1 : 0)}</span>`;
 
 function renderCard() {
   const v = S.view, c = country(S.card), m = me(); if (!c) return;
@@ -614,12 +662,13 @@ function renderCard() {
       <div><div class="k">GDP</div><div class="v">${fmt(c.gdp)}</div></div>
       <div><div class="k">Poverty</div><div class="v">${c.poverty}%</div></div>
       <div><div class="k">Emissions</div><div class="v">${c.emissions} CO₂</div></div>
-      <div><div class="k">Seller rating</div><div class="v">${stars(c.rating)}</div></div>
+      <div title="What ${esc(c.name)} sells best, and the quality it arrives at. Seller rating: ${c.rating == null ? 'no sales yet' : c.rating}"><div class="k">Specialty</div><div class="v spec-v">${icon(c.spec)}${SPEC_TEXT[c.spec]}${qTag(c.quality)}</div></div>
     </div>`;
   if (c.gold !== undefined) h += `<div class="peek">${icon('shield')}<span class="res">${icon('gold')}${fmt(c.gold)}</span>${RES.map(r => `<span class="res">${icon(r)}${fmt(c.stock[r])}</span>`).join('')}<span>Specialty: <b>${SPEC_TEXT[c.spec]}</b></span></div>`;
   if (!c.alive) h += `<p class="fine">${esc(c.name)} ${esc(c.cause)} in year ${c.elimYear}.</p>`;
   h += disasterAlert(c, false);
-  if (c.alive && m?.alive && !v.over) {
+  if (c.alive && m?.alive && !v.over && m.ready) h += `<p class="fine lock-line">${icon('lock')}Locked in until next year</p>`;
+  else if (c.alive && m?.alive && !v.over) {
     const outReq = v.allyRequests.some(r => r.from === v.myId && r.to === c.id), inReq = v.allyRequests.some(r => r.from === c.id && r.to === v.myId);
     h += `<div class="actions"><button class="btn gold sm" data-act="trade-with" data-id="${c.id}">${icon('trade')}Trade</button>`;
     if (ally) h += `<button class="btn sm" data-act="chat-with" data-id="${c.id}">${icon('chat')}Whisper</button><button class="btn ghost sm" data-act="ally-leave" data-id="${c.id}">End alliance</button>`;
@@ -663,8 +712,8 @@ function renderIsland() {
     ['energy', `Clean energy <b>${Math.round(civ.clean * 100)}%</b>`, civ.clean > 0.5 ? 'var(--good)' : civ.clean > 0 ? 'var(--warn)' : 'var(--faint)'],
   ].map(([ic, t, c]) => `<span class="isle-chip"><span style="color:${c}">${icon(ic)}</span>${t}</span>`).join('');
   for (const b of $('isleTabs').children) b.classList.toggle('on', b.dataset.itab === S.itab);
-  for (const p of ['overview', 'build', 'laws']) $('i-' + p).classList.toggle('hidden', p !== S.itab);
-  ({ overview: renderOverview, build: renderBuild, laws: renderLaws })[S.itab](civ);
+  for (const p of ['overview', 'resources', 'build', 'laws']) $('i-' + p).classList.toggle('hidden', p !== S.itab);
+  ({ overview: renderOverview, resources: renderResources, build: renderBuild, laws: renderLaws })[S.itab](civ);
 }
 
 /** Why the land and water are getting dirtier (or cleaner): one short line each, the full reason on hover. */
@@ -733,13 +782,7 @@ function renderOverview(civ) {
         <div class="need ${energyOk ? '' : 'bad'}">${icon('energy')}<div><div class="t">Energy</div><div class="s">${fmt(f.energyNeed)} needed · ${fmt(m.cleanEnergy + fuelHave)} ready</div></div><span class="ok ${energyOk ? 'yes' : 'no'}">${energyOk ? 'Enough' : 'Short'}</span></div>
         <div class="need">${icon('factory')}<div><div class="t">Carbon</div><div class="s">≈${fmt(co2)} CO₂ · ${v.allowance} free</div></div><span class="ok ${fee ? 'meh' : 'yes'}">${fee ? `Fee ≈ ${fmt(fee)}` : 'No fee'}</span></div>
       </div>
-      ${!foodOk || !energyOk ? `<div class="row-btns"><button class="btn sm" data-open="trade">${icon('trade')}Buy it</button><button class="btn ghost sm" data-itab="laws">${icon('scales')}Land use</button></div>` : ''}
-    </section>
-    <section class="block">
-      <h4>Stores</h4>
-      <table class="res-t"><tr><th>Goods</th><th>Stock</th><th>Next harvest</th><th>Deposits</th></tr>
-        ${RES.map(k => `<tr class="${k === m.spec ? 'spec' : ''}"><td>${icon(k)}${RES_NAMES[k]}</td><td>${fmt(m.stock[k])}</td><td>+${fmt(f.produced[k])}</td><td>${k === 'agri' ? '∞' : fmt(m.reserves[k])}</td></tr>`).join('')}
-      </table>
+      ${!foodOk || !energyOk ? `<div class="row-btns"><button class="btn sm" data-open="trade">${icon('trade')}Buy it</button><button class="btn ghost sm" data-itab="resources">${icon('land')}Land use</button></div>` : ''}
     </section>
     ${r ? `<section class="block"><h4>Last year</h4><div class="report">
       <div><span>Taxes</span><span class="good">+${fmt(r.taxes)}</span></div>
@@ -759,28 +802,37 @@ const fxTags = u => (u.fx || []).map(([ic, t]) => `<span class="fx">${icon(ic)}$
   + (SERVICE_CATS.includes(u.cat) ? `<span class="fx">${icon('heart')}Living</span>` : '');
 function renderBuild() {
   const m = me(), over = S.view.over;
-  $('i-build').innerHTML = `<div class="build-key" title="Buildings cost gold and copper, plus 3% of their price every year in upkeep. They start working at the end of the year.">${icon('hourglass')}Works from next year<span>·</span>${icon('gold')}3% upkeep a year</div>`
+  $('i-build').innerHTML = `<div class="build-key" title="Buildings cost gold and materials: food, coal, oil & gas or copper. Upkeep is 3% of the gold price every year. They start working at the end of the year.">${icon('hourglass')}Works from next year<span>·</span>${icon('gold')}3% upkeep a year</div>`
     + Object.keys(CAT_ICON).map(cat => `<div class="upg-cat"><h4>${icon(CAT_ICON[cat])}${cat}</h4>${UPGRADES.filter(u => u.cat === cat).map(u => {
       const built = m.upgrades.includes(u.id), reqOk = m.buildable.find(b => b.id === u.id)?.ok;
-      const goldOk = m.gold >= u.cost, cuOk = m.stock.copper >= u.copper;
+      const mat = Object.entries(u.mat || {}), goldOk = m.gold >= u.cost, cuOk = mat.every(([r, n]) => m.stock[r] >= n);
       let right;
       if (built) right = `<span class="done">${icon('check')}Built</span>`;
       else if (!reqOk) right = `<span class="lock" title="Needs ${esc(u.req)}">${icon('lock')}${esc(u.req)}</span>`;
-      else right = `<button class="btn ${goldOk && cuOk ? 'gold' : ''} sm" data-act="build" data-upg="${u.id}" ${goldOk && cuOk && m.alive && !over ? '' : 'disabled'}>Build</button>`;
+      else right = `<button class="btn ${goldOk && cuOk && !frozen() ? 'gold' : ''} sm" data-act="build" data-upg="${u.id}" ${goldOk && cuOk && !frozen() ? '' : 'disabled'}>Build</button>`;
       return `<div class="upg ${built ? 'built' : ''}" data-upgid="${u.id}" title="${esc(u.desc)}"><div class="nm">${esc(u.name)}</div><div class="fxs">${fxTags(u)}</div>
-        <div class="cost"><span class="${goldOk || built ? '' : 'short'}">${icon('gold')}${fmt(u.cost)}</span>${u.copper ? `<span class="${cuOk || built ? '' : 'short'}">${icon('copper')}${u.copper}</span>` : ''}</div>${right}</div>`;
+        <div class="cost"><span class="${goldOk || built ? '' : 'short'}" title="Gold">${icon('gold')}${fmt(u.cost)}</span>${mat.map(([r, n]) => `<span class="${m.stock[r] >= n || built ? '' : 'short'}" title="${RES_NAMES[r]}">${icon(r)}${n}</span>`).join('')}</div>${right}</div>`;
     }).join('')}</div>`).join('');
 }
 
-function renderLaws() {
-  const m = me(), dis = !m.alive || S.view.over;
+/** What each good is for: food feeds people, coal and oil burn for power, and all four build. */
+const USES = Object.fromEntries(RES.map(r => [r, UPGRADES.filter(u => u.mat?.[r]).map(u => u.name)]));
+function renderResources() {
+  const m = me(), f = m.forecast, dis = frozen();
+  const use = { agri: 'Feeds your people', coal: 'Fuel for power', oil: 'Fuel for power (×1.5)', copper: 'Wires the grid' };
+  $('stores').innerHTML = `<table class="res-t"><tr><th>Goods</th><th>Stock</th><th title="Next harvest">Harvest</th><th title="What's left in the ground">Deposits</th><th title="How many buildings need it">Builds</th></tr>
+    ${RES.map(k => `<tr class="${k === m.spec ? 'spec' : ''}"><td title="${use[k]}">${icon(k)}${RES_NAMES[k]}${k === m.spec ? qTag(m.quality) : ''}</td><td>${m.unlimited ? '∞' : fmt(m.stock[k])}</td><td>+${fmt(f.produced[k])}</td><td>${k === 'agri' ? '∞' : fmt(m.reserves[k])}</td><td title="${esc(USES[k].join(', '))}">${USES[k].length}</td></tr>`).join('')}
+  </table>
+  <div class="fxs uses"><span class="fx">${icon('agri')}Food feeds people</span><span class="fx">${icon('energy')}Coal and oil make power</span><span class="fx">${icon('temple')}All four build</span></div>
+  <div class="row-btns"><button class="btn sm" data-open="trade">${icon('trade')}Trade goods</button><button class="btn ghost sm" data-open="fund">${icon('fund')}Give to the fund</button></div>`;
   if (!S.luDirty) for (const r of RES) $(`lu-${r}`).value = m.landUse[r];
   paintSliders();
   for (const r of RES) $(`lul-${r}`).classList.toggle('spec', r === m.spec);
   $('luNote').innerHTML = `<span class="fx">${icon(m.spec)}${SPEC_TEXT[m.spec]} 100%</span>${m.retrained ? `<span class="fx">${icon(m.retrained)}${RES_NAMES[m.retrained]} ${RULES.retrainEff * 100}%</span>` : ''}<span class="fx dim">Other farming ${RULES.agriEff * 100}%</span><span class="fx dim">Other mining ${RULES.otherEff * 100}%</span>`;
-  for (const seg of $('policies').querySelectorAll('[data-pol]')) for (const b of seg.children) { b.classList.toggle('on', m.policies[seg.dataset.pol] === b.dataset.val); b.disabled = dis; }
+  $('qualityNow').innerHTML = `<div class="tiers">${RULES.qualityTiers.map(t => `<span class="tier ${t.name === m.quality ? 'on' : ''} q-${t.name.toLowerCase()}" title="${t.name} quality: buyers get ×${t.q} of what they paid for">${t.name}<small>×${t.q}</small></span>`).join('')}</div>
+    <p class="fine">Your ${esc(SPEC_TEXT[m.spec])} ships at <b>${m.quality}</b> quality${m.cutCorners ? ` (normally ${m.baseQuality})` : ''}. Buyers see it on your offers.</p>`;
   $('pol-cut').checked = m.cutCorners;
-  for (const el of $('i-laws').querySelectorAll('input')) el.disabled = dis;
+  for (const el of $('i-resources').querySelectorAll('input')) el.disabled = dis;
   let rt = '';
   if (m.spec === 'coal') {
     rt = '<h4>Just transition</h4>';
@@ -792,31 +844,36 @@ function renderLaws() {
   $('retrainBlock').classList.toggle('hidden', !rt);
 }
 
+function renderLaws() {
+  const m = me(), dis = frozen();
+  for (const seg of $('policies').querySelectorAll('[data-pol]')) for (const b of seg.children) { b.classList.toggle('on', m.policies[seg.dataset.pol] === b.dataset.val); b.disabled = dis; }
+}
+
 // ---- drawers ----
 function renderTrade() {
   const v = S.view, m = me(); if (!m) return;
   const others = v.countries.filter(c => c.id !== v.myId && c.alive);
   if (S.tradeTo !== 'all' && !others.some(c => c.id === S.tradeTo)) S.tradeTo = null;
-  $('tradePartners').innerHTML = (others.length ? `<button class="chip everyone ${S.tradeTo === 'all' ? 'on' : ''}" data-act="pick-partner" data-id="all">${icon('globe')}Everyone <span class="faint">public</span></button>` : '') + others.map(c => `<button class="chip ${c.id === S.tradeTo ? 'on' : ''}" data-act="pick-partner" data-id="${c.id}">${v.allies.includes(c.id) ? icon('shield') : ''}${esc(c.name)} <span class="faint">${esc(c.playerName)}</span></button>`).join('') || '<p class="empty">No one left to trade with.</p>';
-  for (const k of KEYS) $(`have-t-${k}`).textContent = `you have ${fmt(k === 'gold' ? m.gold : m.stock[k])}`;
+  $('tradePartners').innerHTML = (others.length ? `<button class="chip everyone ${S.tradeTo === 'all' ? 'on' : ''}" data-act="pick-partner" data-id="all">${icon('globe')}Everyone <span class="faint">public</span></button>` : '') + others.map(c => `<button class="chip ${c.id === S.tradeTo ? 'on' : ''}" data-act="pick-partner" data-id="${c.id}">${v.allies.includes(c.id) ? icon('shield') : ''}${esc(c.name)}<span class="chip-spec" title="${esc(c.playerName)} · sells ${SPEC_TEXT[c.spec]} at ${c.quality} quality">${icon(c.spec)}${qTag(c.quality)}</span></button>`).join('') || '<p class="empty">No one left to trade with.</p>';
+  for (const k of KEYS) $(`have-t-${k}`).innerHTML = `you have ${m.unlimited ? '∞' : fmt(k === 'gold' ? m.gold : m.stock[k])}${k === m.spec ? ' · ' + qTag(m.quality) : ''}`;
   const name = id => esc(country(id)?.name);
-  const dis = !m.alive || v.over;
+  const dis = frozen();
   for (const el of $('d-trade').querySelectorAll('.ledger input, #sendTrade, #clearTrade')) el.disabled = dis;
   $('sendTrade').textContent = S.tradeTo === 'all' ? 'Post to everyone' : S.tradeTo != null ? `Send to ${country(S.tradeTo)?.name}` : 'Send offer';
   const incoming = v.trades.filter(t => t.from !== v.myId && (t.to === v.myId || (t.public && t.status === 'pending'))).reverse();
   $('incoming').innerHTML = incoming.length ? incoming.map(t => `<div class="offer ${t.public ? 'public' : ''}"><div class="top"><span class="who">${name(t.from)}${t.public ? ' <span class="tag pub">Public</span>' : ''}</span><span class="status ${t.status}">${t.status}</span></div>
-      <div class="line"><span>They give</span>${goods(t.give)}</div><div class="line"><span>They want</span>${goods(t.get)}</div>
+      <div class="line"><span>They give</span>${goods(t.give, t.q?.give)}</div><div class="line"><span>They want</span>${goods(t.get, t.q?.get)}</div>
       ${t.status === 'pending' && !dis ? `<div class="actions"><button class="btn gold sm" data-act="accept-trade" data-id="${t.id}">${t.public ? 'Take it' : 'Accept'}</button>${t.public ? '<span class="fine">First to take it gets it</span>' : `<button class="btn ghost sm" data-act="decline-trade" data-id="${t.id}">Decline</button>`}</div>` : ''}</div>`).join('')
     : '<p class="empty">No offers yet.</p>';
   const outgoing = v.trades.filter(t => t.from === v.myId).reverse();
   const toWho = t => t.public ? (t.status === 'accepted' ? `Public · taken by ${name(t.to)}` : 'To everyone') : `To ${name(t.to)}`;
   $('outgoing').innerHTML = outgoing.length ? outgoing.map(t => `<div class="offer ${t.public ? 'public' : ''}"><div class="top"><span class="who">${toWho(t)}</span><span class="status ${t.status}">${t.status === 'pending' && t.public ? 'open' : t.status}</span></div>
-      <div class="line"><span>You give</span>${goods(t.give)}</div><div class="line"><span>You want</span>${goods(t.get)}</div>
-      ${dis ? '' : `<div class="actions">${t.status === 'pending' ? `<button class="btn ghost sm" data-act="cancel-trade" data-id="${t.id}">Withdraw</button>` : ''}<button class="btn sm" data-act="reuse-trade" data-id="${t.id}">${icon('trade')}${t.status === 'declined' ? 'Offer to someone else' : 'Use again'}</button></div>`}</div>`).join('')
+      <div class="line"><span>You give</span>${goods(t.give, t.q?.give)}</div><div class="line"><span>You want</span>${goods(t.get, t.q?.get)}</div>
+      ${dis ? '' : `<div class="actions">${t.status === 'pending' ? `<button class="btn ghost sm" data-act="cancel-trade" data-id="${t.id}">Withdraw</button>` : ''}<button class="btn sm" data-act="reuse-trade" data-id="${t.id}">${icon('trade')}Use again</button></div>`}</div>`).join('')
     : '<p class="empty">You haven\'t sent any offers.</p>';
   const inReq = v.allyRequests.filter(r => r.to === v.myId), outReq = v.allyRequests.filter(r => r.from === v.myId);
   let al = `<div class="fxs" style="margin-bottom:10px"><span class="fx">${icon('eye')}See their stores</span><span class="fx">${icon('chat')}Whisper</span><span class="fx">${icon('lock')}Secret</span></div>`;
-  al += inReq.map(r => `<div class="offer"><div class="top"><span class="who">${name(r.from)} wants an alliance</span></div><div class="actions"><button class="btn gold sm" data-act="ally-accept" data-id="${r.from}">Accept</button><button class="btn ghost sm" data-act="ally-decline" data-id="${r.from}">Decline</button></div></div>`).join('');
+  al += inReq.map(r => `<div class="offer"><div class="top"><span class="who">${name(r.from)} wants an alliance</span></div>${dis ? '' : `<div class="actions"><button class="btn gold sm" data-act="ally-accept" data-id="${r.from}">Accept</button><button class="btn ghost sm" data-act="ally-decline" data-id="${r.from}">Decline</button></div>`}</div>`).join('');
   al += outReq.map(r => `<p class="fine">Waiting for ${name(r.to)} to answer…</p>`).join('');
   al += v.allies.map(id => `<div class="offer"><div class="top"><span class="who">${icon('shield')} ${name(id)}</span><span class="tag ally">Ally</span></div><div class="actions"><button class="btn sm" data-act="chat-with" data-id="${id}">${icon('chat')}Whisper</button><button class="btn ghost sm" data-act="ally-leave" data-id="${id}">End</button></div></div>`).join('');
   if (!v.allies.length && !inReq.length) al += '<p class="empty">No allies. Click an island on the map to propose one.</p>';
@@ -847,7 +904,7 @@ function renderFund() {
     ${m ? `<div class="mini-stats"><div><div class="k">Your CO₂ last year</div><div class="v">${m.emissions}</div></div><div><div class="k">You've given</div><div class="v gold-t">${fmt(m.contributed)}</div></div>
       <div><div class="k">Fees paid</div><div class="v">${fmt(m.feesPaid)}</div></div><div><div class="k">Dividends</div><div class="v">${fmt(m.dividends)}</div></div></div>` : ''}`;
   if (m) for (const k of KEYS) $(`have-f-${k}`).textContent = `you have ${fmt(k === 'gold' ? m.gold : m.stock[k])}`;
-  const dis = !m?.alive || v.over;
+  const dis = frozen();
   for (const el of $('d-fund').querySelectorAll('input, #contribBtn')) el.disabled = dis;
 }
 

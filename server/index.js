@@ -31,25 +31,35 @@ const botTimers = new Map();   // solo rooms: pending computer-ruler turn
 
 // ---- Saving: every room is written to disk, so restarting the server resumes all games ----
 const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, 'data', 'rooms.json');
+let loadFailed = false;   // a save file we couldn't read is never written over
 function loadRooms() {
-  try {
-    const saved = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    for (const r of saved) {
+  let saved;
+  try { saved = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); }
+  catch (e) {
+    if (e.code === 'ENOENT') return;
+    loadFailed = true;
+    return console.error(`Could not read saved games (${e.message}). The save file is left untouched and nothing new will be saved.`);
+  }
+  // keep a copy of what was on disk before this run touches it
+  try { fs.copyFileSync(DATA_FILE, DATA_FILE.replace(/\.json$/, '') + '.backup.json'); } catch {}
+  for (const r of saved) {
+    try {
       r.game = r.game ? Game.fromJSON(r.game) : null;
       for (const p of r.players) { p.connected = !!p.bot; p.socketId = null; }
+      if (r.solo && r.game) for (const p of r.players) if (p.bot) { const c = r.game.countryOf(p.id); if (c) c.bot = true; }
       rooms.set(r.code, r);
-      if (r.solo) runBots(r);
+    } catch (e) {
+      loadFailed = true;
+      console.error(`Could not restore room ${r.code}: ${e.message}`);
     }
-    if (rooms.size) console.log(`Restored ${rooms.size} saved room(s): ${[...rooms.keys()].join(', ')}`);
-  } catch (e) {
-    if (e.code !== 'ENOENT') console.error('Could not read saved games:', e.message);
   }
+  if (rooms.size) console.log(`Restored ${rooms.size} saved room(s): ${[...rooms.keys()].join(', ')}`);
 }
 let saveTimer = null;
 function saveSoon() { if (!saveTimer) saveTimer = setTimeout(saveNow, 300); }
 function saveNow() {
   clearTimeout(saveTimer); saveTimer = null;
-  if (!listening) return;
+  if (!listening || loadFailed) return;
   try {
     const data = JSON.stringify([...rooms.values()].map(r => ({
       ...r, players: r.players.map(({ socketId, connected, ...p }) => p),
@@ -59,7 +69,6 @@ function saveNow() {
     fs.renameSync(DATA_FILE + '.tmp', DATA_FILE);
   } catch (e) { console.error('Could not save games:', e.message); }
 }
-loadRooms();
 let listening = false;   // only the copy that owns the port may write the save file
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { if (listening) saveNow(); process.exit(0); });
 process.on('uncaughtException', e => { console.error('Unexpected error (server keeps running):', e); });
@@ -130,8 +139,30 @@ function runBots(room, delay = 1500) {
   }, delay));
 }
 
+// ---- The year timer: when it runs out the year ends for everyone, ready or not ----
+const TIMERS = [0, 60, 120, 180, 300];               // seconds; 0 = no timer
+const yearTimers = new Map();                    // room code → { key, id }
+function armTimer(room) {
+  const g = room.game, secs = room.settings?.timer || 0, old = yearTimers.get(room.code);
+  if (!g || g.over || !secs) { clearTimeout(old?.id); yearTimers.delete(room.code); if (g) g.deadline = null; return; }
+  if (g.deadlineYear !== g.year || !g.deadline) { g.deadline = Date.now() + secs * 1000; g.deadlineYear = g.year; }
+  const key = `${g.year}:${g.deadline}`;
+  if (old?.key === key) return;
+  clearTimeout(old?.id);
+  // after a server restart a year that should already have ended gets half a minute's grace
+  if (g.deadline < Date.now() + 5000) g.deadline = Date.now() + 30000;
+  const year = g.year;
+  yearTimers.set(room.code, { key: `${year}:${g.deadline}`, id: setTimeout(() => {
+    if (room.game !== g || g.over || g.year !== year) return;
+    g.addNews(null, `Time ran out on year ${year}.`, 'year');
+    g.forceEndYear();
+    broadcast(room);
+  }, g.deadline - Date.now()) });
+}
+
 function broadcast(room, fromBots = false) {
   if (!fromBots) runBots(room);
+  armTimer(room);
   room.lastActive = Date.now();
   saveSoon();
   const lobby = lobbyView(room);
@@ -166,12 +197,12 @@ io.on('connection', socket => {
     if (!name) return ack({ error: 'Enter your name.' });
     const code = newCode();
     const player = { id: crypto.randomUUID(), token: crypto.randomUUID(), name, connected: true };
-    const room = { code, hostId: player.id, players: [player], settings: { years: years === 15 ? 15 : 30 }, game: null, created: Date.now() };
+    const room = { code, hostId: player.id, players: [player], settings: { years: years === 15 ? 15 : 30, timer: solo ? 0 : 180 }, game: null, created: Date.now() };
     if (solo) {
       room.solo = true;
       BOT_PROFILES.forEach((b, i) => room.players.push({ id: 'bot-' + i, token: crypto.randomUUID(), name: b.name, bot: true, profile: i, connected: true }));
       room.players.sort(() => Math.random() - 0.5);
-      room.game = new Game(room.players.map(p => ({ id: p.id, name: p.name })), { ...room.settings, unlimited: [player.id] });
+      room.game = new Game(room.players.map(p => ({ id: p.id, name: p.name })), { ...room.settings, unlimited: [player.id], bots: room.players.filter(p => p.bot).map(p => p.id) });
       console.log(`[${code}] solo game started for ${name} (map seed ${room.game.seed})`);
     }
     rooms.set(code, room);
@@ -204,7 +235,8 @@ io.on('connection', socket => {
   socket.on('room:settings', (settings = {}, ack = () => {}) => {
     const { room, player } = current(socket);
     if (!room || room.hostId !== player?.id || room.game) return ack({ error: 'Only the host can change settings.' });
-    room.settings.years = settings.years === 15 ? 15 : 30;
+    if (settings.years) room.settings.years = settings.years === 15 ? 15 : 30;
+    if (settings.timer != null && TIMERS.includes(Number(settings.timer))) room.settings.timer = Number(settings.timer);
     ack({ ok: true });
     broadcast(room);
   });
@@ -275,6 +307,9 @@ server.on('error', e => {
   } else console.error('Could not start the server:', e.message);
   process.exit(1);
 });
+
+loadRooms();
+for (const r of rooms.values()) { if (r.solo) runBots(r); armTimer(r); }
 
 server.listen(PORT, '0.0.0.0', () => {
   listening = true;

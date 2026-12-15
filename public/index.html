@@ -81,7 +81,7 @@
           <h4>New offer</h4>
           <div id="tradePartners" class="chips"></div>
           <div class="ledger" id="tradeLedger"></div>
-          <div class="row end trade-btns"><span class="fine trade-key" title="The amounts stay filled in after you send, so you can offer the same deal to someone else. Pick Everyone to post it for all to see: the first to take it gets it.">Paid the moment they accept</span><button id="clearTrade" class="link">Clear</button><button id="sendTrade" class="btn gold">Send offer</button></div>
+          <div class="row end trade-btns"><span class="fine trade-key" title="The amounts stay filled in after you send, so you can offer the same deal to someone else. Pick Everyone to post it for all to see: the first to take it gets it. A specialty arrives at its seller's quality: Low is worth ×0.6, High ×1.3.">Paid the moment they accept</span><button id="clearTrade" class="link">Clear</button><button id="sendTrade" class="btn gold">Send offer</button></div>
         </section>
         <section class="block"><h4>Offers to you</h4><div id="incoming"></div></section>
         <section class="block"><h4>Your offers</h4><div id="outgoing"></div></section>
@@ -118,15 +118,21 @@
     <aside class="island-panel glass">
       <nav class="seg" id="isleTabs">
         <button data-itab="overview" class="on">Overview</button>
+        <button data-itab="resources">Resources</button>
         <button data-itab="build">Build</button>
         <button data-itab="laws">Laws</button>
       </nav>
+      <div class="locked-note hidden" id="lockedNote"></div>
       <div class="ipane" id="i-overview"></div>
+      <div class="ipane hidden" id="i-resources">
+        <section class="block"><h4>Stores</h4><div id="stores"></div></section>
+        <section class="block"><h4>Land use</h4><div class="fxs lu-note" id="luNote"></div><div id="landUse" class="sliders"></div></section>
+        <section class="block"><h4>Quality</h4><div id="qualityBlock"></div></section>
+        <section class="block" id="retrainBlock"></section>
+      </div>
       <div class="ipane hidden" id="i-build"></div>
       <div class="ipane hidden" id="i-laws">
-        <section class="block"><h4>Land use</h4><div class="fxs lu-note" id="luNote"></div><div id="landUse" class="sliders"></div></section>
         <section class="block"><h4>Government</h4><div id="policies" class="policies"></div></section>
-        <section class="block" id="retrainBlock"></section>
       </div>
     </aside>
   </section>
