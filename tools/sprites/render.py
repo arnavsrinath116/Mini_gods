@@ -82,6 +82,10 @@ PIECES = {
     'dam':     [P('dam')],
     'tanks':   [P('basin', at=(-0.18, 0.16, 0)), P('basin', at=(0.16, -0.16, 0)), P(IND + 'detail-tank.glb', at=(0.26, 0.26, 0), s=0.35)],
     'cleanwater': [P(IND + 'water-tower.glb', s=0.55)],
+    # the clean-up upgrades: a recycling yard (sorting hall + coloured skips), and wastewater filter beds
+    'recycling': [P(IND + 'building-b.glb', at=(-0.14, -0.1, 0), s=0.36), P(IND + 'shipping-container-a.glb', at=(0.2, 0.24, 0), s=0.22),
+                  P(IND + 'shipping-container-c.glb', at=(0.27, -0.12, 0), s=0.22, turn=90), P(IND + 'shipping-container-b.glb', at=(-0.2, 0.28, 0), s=0.22)],
+    'filters':   [P('basin', at=(-0.17, 0.15, 0)), P('basin', at=(0.17, 0.17, 0)), P(IND + 'detail-tank-large.glb', at=(0.1, -0.2, 0), s=0.36)],
     'school':  [P(COM + 'building-e.glb', s=0.5, tex='com/variation-b'), P('flag', at=(0.36, -0.3, 0))],
     'colleges': [P(COM + 'building-k.glb', s=0.44)],
     'university': [P(COM + 'building-j.glb', s=0.44, tex='com/variation-b', dome=True)],

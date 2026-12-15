@@ -5,7 +5,6 @@
 import { mulberry32, hashSeed } from '/shared/mapgen.js';
 
 const NI = 30;                // tiles across your own island
-const NWIN = 90;              // tiles per side of the close-up's window: the sea and the islands around yours
 const WORLD_STEP = 2;         // the world view: map cells per tile
 const WORLD_PAD = 12;         // and open sea round the map, in tiles
 const TW = 30, TH = 15;       // tile size in px
@@ -46,7 +45,9 @@ function loadSet(atlas, prefix) {
   return set;
 }
 const SPRITES = loadSet('atlas.json', ''), TOP_SPRITES = loadSet('atlas-top.json', 'top-');
-const TS = 16;                 // the world map: px per tile, seen from straight above
+const TS = 16;
+/** How much of the close-up's width the side panel covers (it sits over the scene on a wide screen). */
+export const ISLE_PANEL = w => (w > 1000 ? 452 : 0);                 // the world map: px per tile, seen from straight above
 
 /** How a town looks at these living conditions: run-down, tidy or thriving. */
 export const LOOKS = [[0, 'dirty', 'Run-down'], [40, 'good', 'Tidy'], [70, 'verygood', 'Thriving']];
@@ -55,7 +56,7 @@ export function townLook(living) { let i = 0; while (i + 1 < LOOKS.length && liv
 /** Civilization progress 0–100 and its age name, from what a player can see about their own island. */
 export function civProgress(m) {
   const clean = m.forecast?.energyNeed ? Math.min(1, m.cleanEnergy / m.forecast.energyNeed) : 0;
-  const v = Math.round(m.upgrades.length / 12 * 45 + m.living / 100 * 35 + clean * 20);
+  const v = Math.round(Math.min(1, m.upgrades.length / 15) * 45 + m.living / 100 * 35 + clean * 20);
   const ages = [[0, 'Age of Smoke'], [20, 'Age of Awakening'], [40, 'Age of Renewal'], [60, 'Age of Harmony'], [80, 'Golden Age']];
   let i = 0; while (i + 1 < ages.length && v >= ages[i + 1][0]) i++;
   return { value: v, age: ages[i][1], next: ages[i + 1]?.[1] || null, from: ages[i][0], to: ages[i + 1]?.[0] ?? 100, clean };
@@ -69,7 +70,29 @@ export class IslandView {
     this.key = null; this.state = null; this.dirty = true;
     this.particles = []; this.t = 0; this.running = false; this.raf = 0;
     this.set = SPRITES; VIEWS.add(this);
-    addEventListener('resize', () => { clearTimeout(this.rz); this.rz = setTimeout(() => { this.dirty = true; }, 150); });
+    // a camera over the view: wheel to zoom, drag to pan, the base redrawn once you stop moving
+    this.cam = null; this.marks = { hover: -1, mine: -1, allies: [], dead: [], haze: {}, unnamed: -1 };
+    this.moved = 0; this.baseAt = 0; this.drag = null; this.dragged = false; this.camSeen = '';
+    addEventListener('resize', () => { clearTimeout(this.rz); this.rz = setTimeout(() => { this.dirty = true; if (this.shape && !this.shape.world) this.cam = null; }, 150); });
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      if (this.fly) return;
+      this.zoomAt(e.offsetX, e.offsetY, Math.exp(-clamp(e.deltaY, -120, 120) * 0.0022));
+    }, { passive: false });
+    canvas.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !this.cam || this.fly) return;
+      this.drag = { x: e.clientX, y: e.clientY, cx: this.cam.cx, cy: this.cam.cy }; this.dragged = false;
+    });
+    addEventListener('pointermove', e => {
+      const d = this.drag; if (!d) return;
+      const dx = e.clientX - d.x, dy = e.clientY - d.y;
+      if (!this.dragged && Math.hypot(dx, dy) < 6) return;
+      this.dragged = true; canvas.classList.add('grabbing');
+      const s = this.cam.w / this.cssW();
+      this.cam.cx = d.cx - dx * s; this.cam.cy = d.cy - dy * s; this.clampCam();
+    });
+    // the click that ends a drag is not a click on an island
+    addEventListener('pointerup', () => { if (!this.drag) return; this.drag = null; canvas.classList.remove('grabbing'); setTimeout(() => { this.dragged = false; }); });
   }
 
   // ---------- shape (once per island) ----------
@@ -77,14 +100,15 @@ export class IslandView {
   setShape(map, id, world = false) {
     const key = map.seed + ':' + id + (world ? ':world' : '');
     if (this.key === key) return;
-    this.key = key; this.dirty = true; this.outlines = new Map();
+    this.key = key; this.dirty = true; this.outlines = new Map(); this.amb = null; this.bounds = null;
+    if (!world) this.cam = null;
     const c = map.countries[id], cell = map.cell, gw = map.gw, gh = map.gh;
     let step, cx, cy, N;
     if (world) { step = WORLD_STEP; N = Math.ceil(Math.max(gw, gh) / step) + 2 * WORLD_PAD; cx = gw / 2; cy = gh / 2; }
     else {
       const x0 = c.bbox.x0 / cell, y0 = c.bbox.y0 / cell, x1 = c.bbox.x1 / cell, y1 = c.bbox.y1 / cell;
       // one tile is `step` map cells; your island spans NI tiles in the middle of an N-tile window
-      step = (Math.max(x1 - x0, y1 - y0) * 1.05 + 1) / NI; N = NWIN; cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
+      step = (Math.max(x1 - x0, y1 - y0) * 1.05 + 1) / NI; N = Math.ceil(Math.max(gw, gh) / step) + 2 * WORLD_PAD; cx = gw / 2; cy = gh / 2;
     }
     this.N = N; this.W = N * TW;
     const sx = cx - N / 2 * step, sy = cy - N / 2 * step;
@@ -155,6 +179,7 @@ export class IslandView {
       school: take(ring), colleges: take(ring), university: take(city.slice(2)), clinics: take(ring), hospitals: take(ring), cleanwater: take(ring),
     };
     const solar = []; for (let n = 0; n < 4; n++) { const k = take(ring.slice(6)); if (k !== undefined) solar.push(k); }
+    slots.recycling = take(ring.slice(3)); slots.filters = take(coast);
     const cityFree = city.filter(k => !used.has(k));
     const outer = [...tiles].filter(k => !used.has(k) && !city.includes(k)).sort((a, b) => dc(b) - dc(a));
     const mines = outer.slice(0, Math.round(outer.length * 0.45));
@@ -176,11 +201,6 @@ export class IslandView {
   }
 
   // ---------- static layer ----------
-  /** Base pixels per island pixel: drawn at the size it is shown at, so pieces stay sharp. */
-  baseScale(cr) {
-    const shown = (this.canvas.parentElement?.clientWidth || cr.w) / cr.w;
-    return clamp(Math.min(2, window.devicePixelRatio || 1) * Math.max(1, shown), 1, 4);
-  }
 
   /** What stands on every tile, the colours of land and water, and what is shown of each neighbour. */
   plan() {
@@ -210,7 +230,9 @@ export class IslandView {
     const freeRural = [...sh.mines.slice(nMines), ...sh.rural];
     const nFields = Math.round(freeRural.length * lu.agri / 100 * 0.8);
     freeRural.slice(0, nFields).forEach(k => obj.set(k, 'field'));
-    const treeChance = 0.12 + env.land / 100 * 0.7;
+    // new forests, replanted pits and hedgerows round regenerative farms all add trees
+    const up = u => st.upgrades.includes(u);
+    const treeChance = 0.12 + env.land / 100 * 0.7 + (up('forests') ? 0.22 : 0) + (up('reclaim') ? 0.08 : 0) + (up('regen') ? 0.06 : 0);
     for (const k of [...freeRural.slice(nFields), ...sh.cityFree.slice(nHouses)]) if (hash2(k, 7, sh.seed) < treeChance) obj.set(k, 'tree');
     const has = u => st.upgrades.includes(u);
     const sl = sh.slots;
@@ -219,6 +241,8 @@ export class IslandView {
     if (has('roads')) put(sl.port, 'port');
     if (has('hydro')) put(sl.dam, 'dam');
     if (has('watertreat')) put(sl.watertreat, 'tanks');
+    if (has('recycling')) put(sl.recycling, 'recycling');
+    if (has('wastewater')) put(sl.filters, 'filters');
     if (has('nuclear')) put(sl.nuclear, 'nuclear');
     for (const u of ['school', 'colleges', 'university', 'clinics', 'hospitals', 'cleanwater']) {
       const id = u === 'school' ? 'schools' : u;
@@ -230,7 +254,9 @@ export class IslandView {
     // litter: people who were never taught not to drop it in the streets, and it washes out to sea
     const streets = [...sh.city].sort((a, b) => hash2(a, 3, sh.seed) - hash2(b, 3, sh.seed));
     const litterSet = new Set(streets.slice(0, Math.round(streets.length * clamp((st.litter || 0) / 0.8 * 0.6, 0, 0.9))));
-    const seaLitter = clamp((st.litterWater || 0) * 0.09 + (env.water < 35 ? (35 - env.water) / 120 : 0), 0, 0.5);
+    // the cleanup fleet sweeps your sea clean
+    const seaLitter = has('oceanclean') ? 0 : clamp((st.litterWater || 0) * 0.09 + (env.water < 35 ? (35 - env.water) / 120 : 0), 0, 0.5);
+    const reeds = has('wetlands');
     const flood = st.disaster?.type === 'flood';
     const allies = new Set(st.allies || []);
     const look = townLook(st.living ?? 50).id;
@@ -252,7 +278,7 @@ export class IslandView {
       const what = dead.has(f.o) ? null : !ally ? f.wild : allyObj.get(k) || (!f.coast && f.r < 0.3 ? 'field' : f.wild);
       return { f, ground, what, st: info ? { env: { land: info.land }, civ: 30 } : FOREIGN_STATE, look: info ? townLook(info.living ?? 50).id : 'good' };
     };
-    return { obj, roadSet, litterSet, seaLitter, flood, look, grassC, waterC, sand, foreignTile, has };
+    return { obj, roadSet, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has };
   }
 
   renderBase() {
@@ -262,7 +288,7 @@ export class IslandView {
     this.baseAt = performance.now();
     const b = this.base; b.width = Math.round(cr.w * dpr); b.height = Math.round(cr.h * dpr);
     const g = b.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
-    const { obj, roadSet, litterSet, seaLitter, flood, look, grassC, waterC, sand, foreignTile, has } = this.plan();
+    const { obj, roadSet, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has } = this.plan();
     this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null;
 
     for (let d = 0; d < 2 * N - 1; d++) {
@@ -276,6 +302,7 @@ export class IslandView {
           const shallow = sh.toAny[k] === 1 ? 0.35 : sh.toAny[k] === 2 ? 0.15 : 0;
           const c = mixc(mixc(waterC, OPEN_SEA, (sh.toLand[k] - 3) / 9), [150, 200, 200], shallow);
           diamond(g, p.x, p.y + 2, TW, TH, rgb(c, 0.92 + hash2(i, j, 3) * 0.08));
+          if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, p.x, p.y + 2, k, false);
           if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, p.x, p.y + 2, k, 2, true);
           else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: p.x, y: p.y + 2, ph: hash2(i, j, 11) * 6 });
           continue;
@@ -316,20 +343,31 @@ export class IslandView {
     this.dirty = false;
   }
 
-  /** The part of the world to show: your island in the clear band under the title and above the
-   *  chips, at the shape of the space it is shown in, so the sea runs past every edge. */
-  frameIsland() {
+  /** Where the close-up opens: your island in the clear band between the title and the dock, left of
+   *  the side panel, which floats over the sea. Wheel and drag move on from here. */
+  homeCam() {
     const sh = this.shape;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let k = 0; k < this.N * this.N; k++) if (sh.land[k]) { const q = this.pos(k); x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
     x0 -= TW * 0.7; x1 += TW * 0.7; y0 -= 36; y1 += TH * 1.5;
-    const box = this.canvas.parentElement, sw = box?.clientWidth || 1000, shh = box?.clientHeight || 640;
-    const A = clamp(sw / Math.max(1, shh), 0.6, 3.2);
-    const BAND_TOP = 0.2, BAND = 0.7, SIDE = 0.92;     // the island sits in this share of the view
-    let w = Math.max((x1 - x0) / SIDE, (y1 - y0) / BAND * A), h = w / A;
-    const x = (x0 + x1) / 2 - w / 2, y = y0 - h * BAND_TOP - (h * BAND - (y1 - y0)) / 2;
-    return { x, y, w, h };
+    const sw = this.cssW(), shh = this.cssH(), A = sw / Math.max(1, shh);
+    const BAND_TOP = 0.24, BAND = 0.6, SIDE = 0.9;
+    const f = ISLE_PANEL(sw) / sw;
+    const w = Math.max((x1 - x0) / SIDE / (1 - f), (y1 - y0) / BAND * A), h = w / A;
+    const x = (x0 + x1) / 2 - w * (1 - f) / 2, y = y0 - h * BAND_TOP - (h * BAND - (y1 - y0)) / 2;
+    if (!this.bounds) {
+      let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+      for (let k = 0; k < this.N * this.N; k++) if (sh.anyLand[k]) { const q = this.pos(k); bx0 = Math.min(bx0, q.x); bx1 = Math.max(bx1, q.x); by0 = Math.min(by0, q.y); by1 = Math.max(by1, q.y); }
+      this.bounds = { x0: bx0, x1: bx1, y0: by0, y1: by1 };
+    }
+    const cx = x + w / 2, cy = y + h / 2, b = this.bounds;
+    // panning reaches every island, and never pulls you off your own as you start
+    b.x0 = Math.min(b.x0, cx); b.x1 = Math.max(b.x1, cx); b.y0 = Math.min(b.y0, cy); b.y1 = Math.max(b.y1, cy);
+    this.minW = w / 2.6; this.maxW = w * 2; this.fitW = w;
+    return { cx, cy, w };
   }
+  /** Back over your own island, as it opens. */
+  goHome() { this.cam = null; this.fly = null; }
 
   /** One piece from the sprite sheets; false if there is none to draw (the shapes below step in). */
   sprite(g, what, p, k, look) {
@@ -401,24 +439,300 @@ export class IslandView {
     }
   }
 
+  // ---------- ambient life: surf, boats, clouds and birds ----------
+  // All of it lives in tile coordinates (tile i, j at i, j, the sea's level); each view says how a tile
+  // projects, so the close-up and the world map share it.
+  tileXY(fi, fj) { return { x: this.W / 2 + (fi - fj) * TW / 2, y: TOP + (fi + fj) * TH / 2 + TH / 2 + 2 }; }
+  tileAxes() { return [TW / 2, TH / 2, -TW / 2, TH / 2]; }
+  tileSize() { return TW * 0.7; }
+  cloudOffset() { return [0, -95]; }                                         // a cloud floats straight up from its shadow
+  cloudAlpha() { return 0.3; }
+
+  initAmbient() {
+    const sh = this.shape, N = this.N, rnd = mulberry32(hashSeed(this.key + '|amb'));
+    // surf: every water edge that meets land, in four phases so the foam laps unevenly along a coast
+    const surf = [[], [], [], []];
+    for (let k = 0; k < N * N; k++) {
+      if (sh.anyLand[k] || sh.toAny[k] !== 1) continue;
+      const i = k % N, j = (k / N) | 0;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const a = i + di, b = j + dj;
+        if (a >= 0 && b >= 0 && a < N && b < N && sh.anyLand[b * N + a]) surf[(hash2(i, j, 41) * 4) | 0].push([i, j, di, dj]);
+      }
+    }
+    // boats keep to open water a little off the coast
+    const sea = [];
+    for (let k = 0; k < N * N; k++) if (!sh.anyLand[k] && sh.toAny[k] >= 2 && sh.toAny[k] <= (sh.world ? 9 : 6)) sea.push(k);
+    const boats = [];
+    const more = sh.world ? 1 : clamp((N / 90) ** 2, 1, 4);
+    for (let n = 0; n < Math.round((sh.world ? 18 : 6) * more) && sea.length; n++) {
+      const k = sea[(rnd() * sea.length) | 0];
+      boats.push({ i: k % N, j: (k / N) | 0, a: rnd() * 6.283, v: 0.3 + rnd() * 0.35, sail: rnd() < 0.6, turn: rnd() < 0.5 ? 1 : -1, trail: [], tt: 0, ph: rnd() * 6 });
+    }
+    const clouds = [];
+    for (let n = 0; n < Math.round((sh.world ? 9 : 5) * more); n++) {
+      // a long, loose bank of soft puffs, wider than it is deep
+      const r = sh.world ? 6 + rnd() * 7 : 3 + rnd() * 3, puffs = [];
+      for (let m = 0, np = 8 + ((rnd() * 5) | 0); m < np; m++) puffs.push([(rnd() - 0.5) * r * 2.4, (rnd() - 0.5) * r * 0.75, r * (0.32 + rnd() * 0.4)]);
+      clouds.push({ i: rnd() * N, j: rnd() * N, puffs });
+    }
+    // where your cleanup fleet works, once you have one: the water just off your own coast
+    const home = sea.filter(k => sh.toLand[k] >= 2 && sh.toLand[k] <= 4);
+    this.amb = { surf, boats, clouds, birds: [], nextBirds: 1.5 + rnd() * 3, rnd, home, fleet: false };
+  }
+
+  /** Under everything that stands: the surf on every shore, and boats with their wakes. */
+  ambientLow(g, dt, V) {
+    if (!this.amb) this.initAmbient();
+    const A = this.amb, sh = this.shape, N = this.N, t = this.t, ts = this.tileSize();
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) dt = 0;
+    // surf: a pale line that laps in and out along the coast
+    g.lineCap = 'round';
+    A.surf.forEach((list, ph) => {
+      const w = 0.5 + 0.5 * Math.sin(t * 1.25 + ph * 1.57), d = 0.05 + 0.16 * w;
+      g.strokeStyle = `rgba(240, 248, 244, ${0.16 + 0.34 * (1 - w)})`; g.lineWidth = ts * 0.075;
+      g.beginPath();
+      for (const [i, j, di, dj] of list) {
+        const ci = i + di * (0.5 - d), cj = j + dj * (0.5 - d), pi = -dj * 0.5, pj = di * 0.5;
+        const a = this.tileXY(ci + pi, cj + pj), b = this.tileXY(ci - pi, cj - pj);
+        g.moveTo(a.x, a.y); g.lineTo(b.x, b.y);
+      }
+      g.stroke();
+    });
+    // boats wander the open water and turn before the shore
+    if (!A.fleet && A.home.length && this.state?.upgrades?.includes('oceanclean')) {
+      A.fleet = true;
+      for (let n = 0; n < 3; n++) { const k = A.home[(A.rnd() * A.home.length) | 0]; A.boats.push({ i: k % N, j: (k / N) | 0, a: A.rnd() * 6.283, v: 0.22, clean: true, turn: 1, trail: [], tt: 0, ph: A.rnd() * 6 }); }
+    }
+    const open = (fi, fj, near) => { const a = Math.round(fi), b = Math.round(fj); return a >= 0 && b >= 0 && a < N && b < N && !sh.anyLand[b * N + a] && sh.toAny[b * N + a] >= 2 && (!near || sh.toLand[b * N + a] <= 5); };
+    const [ax, ay, bx, by] = this.tileAxes();
+    for (const b of A.boats) {
+      if (dt) {
+        b.a += Math.sin(t * 0.23 + b.ph) * 0.18 * dt;
+        const c = Math.cos(b.a), s = Math.sin(b.a);
+        if (open(b.i + c * 1.4, b.j + s * 1.4, b.clean)) { b.i += c * b.v * dt; b.j += s * b.v * dt; }
+        else b.a += b.turn * 1.4 * dt;
+        if ((b.tt += dt) > 0.28) { b.tt = 0; b.trail.unshift([b.i, b.j]); if (b.trail.length > 9) b.trail.pop(); }
+      }
+      const p = this.tileXY(b.i, b.j);
+      if (p.x < V.x - 60 || p.y < V.y - 60 || p.x > V.x + V.w + 60 || p.y > V.y + V.h + 60) continue;
+      // the wake: a fading V behind the boat
+      let prev = p;
+      b.trail.forEach((q, n) => {
+        const r = this.tileXY(q[0], q[1]);
+        g.strokeStyle = `rgba(245, 250, 250, ${0.4 * (1 - n / b.trail.length)})`; g.lineWidth = ts * (0.1 + n * 0.025);
+        g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(r.x, r.y); g.stroke(); prev = r;
+      });
+      const bob = Math.sin(t * 2.2 + b.ph) * ts * 0.02;
+      g.save();
+      g.transform(ax, ay, bx, by, p.x, p.y + bob); g.rotate(b.a);
+      g.fillStyle = 'rgba(0, 0, 0, .18)'; hull(g, 0.05, 0.04);
+      if (b.clean) {
+        // a cleanup boat: orange, towing a floating yellow boom that gathers rubbish
+        g.strokeStyle = '#f2c94c'; g.lineWidth = 0.05;
+        g.beginPath(); g.moveTo(-0.22, 0.08); g.quadraticCurveTo(-0.75, 0.5, -1.05, 0.12); g.moveTo(-0.22, -0.08); g.quadraticCurveTo(-0.75, -0.5, -1.05, -0.12); g.stroke();
+      }
+      g.fillStyle = b.clean ? '#e8742a' : b.sail ? '#8a6040' : '#b8473a'; hull(g, 0, 0);
+      g.fillStyle = b.sail ? '#c9a274' : '#efe9dc'; g.fillRect(-0.16, -0.06, b.sail ? 0.3 : 0.13, 0.12);
+      if (b.sail && !this.shape.world) { /* the close-up stands its sail up below */ }
+      else if (b.sail) { g.fillStyle = '#fbf8f0'; g.beginPath(); g.moveTo(0.16, 0.02); g.lineTo(-0.2, 0.13); g.lineTo(-0.17, -0.02); g.closePath(); g.fill(); }
+      g.restore();
+      if (b.sail && !this.shape.world) {
+        const m = TW * 0.42, side = Math.cos(b.a) - Math.sin(b.a) > 0 ? 1 : -1;
+        g.strokeStyle = '#5a4634'; g.lineWidth = 0.8; line(g, p.x, p.y + bob - 1, p.x, p.y + bob - m);
+        tri(g, p.x, p.y + bob - m, p.x, p.y + bob - 3, p.x + side * m * 0.55, p.y + bob - 4, '#fbf8f0');
+      }
+    }
+  }
+
+  /** Over everything: clouds drifting on the wind with their shadows, and now and then a flock of birds. */
+  ambientHigh(g, dt, V) {
+    const A = this.amb; if (!A) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) dt = 0;
+    const N = this.N, ts = this.tileSize(), u = this.cssPx(), t = this.t, [ox, oy] = this.cloudOffset(), ca = this.cloudAlpha();
+    for (const c of A.clouds) {
+      c.i += 0.32 * dt; c.j += 0.1 * dt;
+      if (c.i > N + 14) c.i -= N + 28; if (c.j > N + 14) c.j -= N + 28;
+    }
+    if (ca > 0.01) {
+      for (const pass of [0, 1]) for (const c of A.clouds) {
+        const p = this.tileXY(c.i, c.j);
+        const sx = pass ? ox : 0, sy = pass ? oy : 0;
+        if (p.x + sx < V.x - 400 || p.x + sx > V.x + V.w + 400 || p.y + sy < V.y - 400 || p.y + sy > V.y + V.h + 400) continue;
+        g.globalAlpha = pass ? ca : ca * 0.42;
+        for (const [dx, dy, r] of c.puffs) { const R = r * ts; g.drawImage(pass ? PUFF() : PUFF_SHADE(), p.x + sx + dx * ts - R, p.y + sy + dy * ts - R, R * 2, R * 2); }
+      }
+      g.globalAlpha = 1;
+    }
+    // birds: a small flock crosses the view every so often
+    if (dt && (A.nextBirds -= dt) <= 0) {
+      const r = A.rnd, left = r() < 0.5, n = 3 + ((r() * 5) | 0), sp = (40 + r() * 30) * u;
+      const y = V.y + V.h * (0.15 + r() * 0.6), ang = (r() - 0.5) * 0.5;
+      A.birds.push({ x: left ? V.x - 30 * u : V.x + V.w + 30 * u, y, vx: (left ? 1 : -1) * sp * Math.cos(ang), vy: sp * Math.sin(ang),
+        b: Array.from({ length: n }, (_, m) => [-(m % 2 ? 1 : -1) * Math.ceil(m / 2) * 9 * (left ? 1 : -1), Math.ceil(m / 2) * 7, r() * 6]) });
+      A.nextBirds = 9 + r() * 14;
+    }
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    A.birds = A.birds.filter(f => {
+      f.x += f.vx * dt; f.y += f.vy * dt;
+      const s = 4.2 * u;
+      for (const [bx, by, ph] of f.b) {
+        const x = f.x + bx * u, y = f.y + by * u, w = Math.sin(t * 9 + ph);
+        g.strokeStyle = 'rgba(28, 32, 34, .75)'; g.lineWidth = 1.3 * u;
+        g.beginPath(); g.moveTo(x - s, y - s * 0.55 * w); g.quadraticCurveTo(x - s * 0.4, y - s * 0.2, x, y); g.quadraticCurveTo(x + s * 0.4, y - s * 0.2, x + s, y - s * 0.55 * w); g.stroke();
+      }
+      return f.x > V.x - 300 * u && f.x < V.x + V.w + 300 * u;
+    });
+  }
+
+  // ---------- camera: shared by the close-up and the world map ----------
+  cssW() { return this.canvas.clientWidth || innerWidth; }
+  cssH() { return this.canvas.clientHeight || innerHeight; }
+  sdpr() { return Math.min(2, window.devicePixelRatio || 1); }
+
+  changed() { this.moved = performance.now(); }
+  clampCam() {
+    const b = this.bounds, c = this.cam;
+    c.w = clamp(c.w, this.minW, this.maxW);
+    c.cx = clamp(c.cx, b.x0, b.x1); c.cy = clamp(c.cy, b.y0, b.y1);
+    this.changed();
+  }
+  zoomAt(sx, sy, f) {
+    if (!this.cam) return;
+    const V = this.viewRect(), fx = sx / this.cssW(), fy = sy / this.cssH();
+    const wx = V.x + fx * V.w, wy = V.y + fy * V.h;
+    const w = clamp(this.cam.w / f, this.minW, this.maxW), h = w * this.cssH() / this.cssW();
+    this.cam = { cx: wx - (fx - 0.5) * w, cy: wy - (fy - 0.5) * h, w };
+    this.clampCam();
+  }
+  /** Glide the camera to `to` over `ms`; resolves when it lands. Input waits meanwhile. */
+  flyTo(to, ms = 650) {
+    if (!this.cam) return Promise.resolve();
+    // flying out shows more than the base holds: draw the base for where it lands first
+    if (to.w > this.cam.w) { const keep = this.cam; this.cam = to; this.renderBase(); this.cam = keep; }
+    this.fly?.done();
+    const from = { ...this.cam }, t0 = performance.now();
+    return new Promise(done => { this.fly = { from, to, t0, ms, done }; });
+  }
+  stepFly(now) {
+    const f = this.fly; if (!f) return;
+    const u = clamp((now - f.t0) / f.ms, 0, 1), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+    // zoom in log space, so the glide feels even
+    const lw = Math.log(f.from.w) + (Math.log(f.to.w) - Math.log(f.from.w)) * e, w = Math.exp(lw);
+    const s = (f.from.w === f.to.w) ? e : (f.from.w - w) / (f.from.w - f.to.w);
+    this.cam = { cx: f.from.cx + (f.to.cx - f.from.cx) * s, cy: f.from.cy + (f.to.cy - f.from.cy) * s, w };
+    this.changed();
+    if (u >= 1) { this.fly = null; f.done(); }
+  }
+  wantBase() { return !this.fly && this.moved > this.baseAt && performance.now() - this.moved > 140 && !this.drag; }
+
+  /** How far in you are: 1 when the whole world shows. */
+  zoom() { return this.fitW / (this.cam?.w || this.fitW); }
+
+  /** The camera, set up on first need: the world framed whole, the close-up over your island. */
+  ensureCam() { if (this.cam || !this.shape) return; if (this.shape.world) this.fit(); else { this.cam = this.homeCam(); this.dirty = true; this.changed(); } }
+  viewRect() { this.ensureCam(); const c = this.cam, h = c.w * this.cssH() / this.cssW(); return { x: c.cx - c.w / 2, y: c.cy - h / 2, w: c.w, h }; }
+  viewScale() { this.ensureCam(); return this.canvasSize()[0] / this.cam.w; }
+  canvasSize() { return [Math.round(this.cssW() * this.sdpr()), Math.round(this.cssH() * this.sdpr())]; }
+  // the base holds a margin round the view, so a short pan shows no edge; it is redrawn once you stop moving
+  frameIsland() { const V = this.viewRect(), m = 0.18; return { x: V.x - V.w * m, y: V.y - V.h * m, w: V.w * (1 + 2 * m), h: V.h * (1 + 2 * m) }; }
+  baseScale() { return Math.min(4, this.viewScale()); }
+
+  /** Map coordinates (the world map's own pixels) to world-view pixels, and to the screen. */
+  mapToWorld(mx, my) {
+    const sh = this.shape;
+    return this.tileXY((mx / sh.cell - sh.sx) / sh.step - 0.5, (my / sh.cell - sh.sy) / sh.step - 0.5);
+  }
+  worldToScreen(x, y) { const V = this.viewRect(); return [(x - V.x) / V.w * this.cssW(), (y - V.y) / V.h * this.cssH()]; }
+  mapToScreen(mx, my) { const p = this.mapToWorld(mx, my); return this.worldToScreen(p.x, p.y); }
+
+  /** Which country is under this screen point (px from the canvas' corner)? -1 for the sea. */
+  countryAt(sx, sy) {
+    if (!this.shape || !this.cam) return -1;
+    const V = this.viewRect(), sh = this.shape;
+    const k = this.tileAt(V.x + sx / this.cssW() * V.w, V.y + sy / this.cssH() * V.h);
+    return k >= 0 && sh.anyLand[k] ? sh.owner[k] : -1;
+  }
+
+  cssPx() { return this.cam ? this.cam.w / this.cssW() : 1; }      // view px per css px
+  /** The tile under a view point, or -1: the 2:1 diamond, tried from the highest ground down. */
+  tileAt(x, y) {
+    const N = this.N, sh = this.shape;
+    for (let h = 3; h >= 0; h--) {
+      const u = (x - this.W / 2) / (TW / 2), v = (y + h * HZ - TOP - TH / 2) / (TH / 2);
+      const i = Math.round((u + v) / 2), j = Math.round((v - u) / 2);
+      if (i < 0 || j < 0 || i >= N || j >= N) continue;
+      if (sh.height[j * N + i] === h) return j * N + i;
+    }
+    return -1;
+  }
+  /** The coastline (and borders) of one country, along the tops of its tiles. */
+  outline(id) {
+    if (this.outlines.has(id)) return this.outlines.get(id);
+    const sh = this.shape, N = this.N, p = new Path2D();
+    const other = (a, b) => a < 0 || b < 0 || a >= N || b >= N || sh.owner[b * N + a] !== id;
+    const seg = (a, b) => { p.moveTo(a[0], a[1]); p.lineTo(b[0], b[1]); };
+    for (let k = 0; k < N * N; k++) {
+      if (sh.owner[k] !== id) continue;
+      const i = k % N, j = (k / N) | 0, q = this.pos(k);
+      const T = [q.x, q.y - TH / 2], R = [q.x + TW / 2, q.y], B = [q.x, q.y + TH / 2], L = [q.x - TW / 2, q.y];
+      if (other(i + 1, j)) seg(R, B); if (other(i - 1, j)) seg(T, L);
+      if (other(i, j + 1)) seg(L, B); if (other(i, j - 1)) seg(T, R);
+    }
+    this.outlines.set(id, p);
+    return p;
+  }
+  setMarks(m) { this.marks = { ...this.marks, ...m }; }
+  afterFrame(g, k, V) { this.drawMarks(g, k, V); }
+  /** Outlines (yours gold, allies teal, the one under the pointer or open white) and every
+   *  country's name, at a size you can read however far in you are. */
+  drawMarks(g, k, V) {
+    const sh = this.shape, map = sh.map, mk = this.marks, d = this.sdpr();
+    // outlines: yours gold, allies teal, the one under the pointer (or open) white
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    const line = (id, colour, w) => { if (id == null || id < 0) return; g.strokeStyle = colour; g.lineWidth = w * d / k; g.stroke(this.outline(id)); };
+    for (const id of mk.allies) line(id, 'rgba(120, 230, 210, .85)', 2);
+    line(mk.mine, 'rgba(255, 214, 120, .95)', 2.4);
+    if (mk.hover !== mk.mine) line(mk.hover, 'rgba(255, 255, 255, .95)', 2.4);
+    // names, at a size you can read however far in you are
+    g.setTransform(d, 0, 0, d, 0, 0);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    const z = Math.pow(this.zoom(), 0.35);
+    for (const c of map.countries) {
+      const [x, y] = this.worldToScreen(...Object.values(this.mapToWorld(c.label.x, c.label.y)));
+      if (c.id === mk.unnamed) continue;
+      const cl = mk.clear; if (cl && (x < cl.l || y < cl.t || x > this.cssW() - cl.r || y > this.cssH() - cl.b)) continue;
+      if (x < -200 || y < -50 || x > this.cssW() + 200 || y > this.cssH() + 50) continue;
+      const size = clamp(Math.sqrt(c.area) * 0.22 * z, 12, 30);
+      g.font = `600 ${size}px "Cinzel", "Trajan Pro", Georgia, serif`;
+      if ('letterSpacing' in g) g.letterSpacing = '2px';
+      g.shadowColor = 'rgba(10, 18, 16, 0.9)'; g.shadowBlur = 6;
+      g.fillStyle = c.id === mk.hover ? '#ffffff' : mk.dead.includes(c.id) ? 'rgba(180, 180, 180, 0.8)' : c.id === mk.mine ? '#ffe2a0' : 'rgba(244, 238, 220, 0.96)';
+      g.fillText(c.name.toUpperCase(), x, y - 14 * z);
+      if ('letterSpacing' in g) g.letterSpacing = '0px';
+      g.shadowBlur = 0;
+    }
+    // tell the page when the view moved, so markers and cards can follow
+    const sig = this.cam.cx.toFixed(1) + ',' + this.cam.cy.toFixed(1) + ',' + this.cam.w.toFixed(1) + ',' + this.cssW() + 'x' + this.cssH();
+    if (sig !== this.camSeen) { this.camSeen = sig; this.onCamera?.(); }
+  }
+
   // ---------- animation ----------
   start() { if (this.running) return; this.running = true; const loop = (ts) => { if (!this.running) return; this.frame(ts); this.raf = requestAnimationFrame(loop); }; this.raf = requestAnimationFrame(loop); }
   stop() { this.running = false; cancelAnimationFrame(this.raf); }
 
-  // the close-up shows exactly what its base holds; the world view overrides these to pan and zoom
-  viewRect() { return this.crop; }
-  viewScale() { return this.dpr; }
-  canvasSize() { return [this.base.width, this.base.height]; }
-  wantBase() { return false; }
-
   frame(ts) {
     if (!this.shape || !this.state) return;
+    this.stepFly(performance.now());
+    this.ensureCam();
     if (this.dirty || this.wantBase()) this.renderBase();
     const dt = Math.min(0.05, (ts - (this.last || ts)) / 1000); this.last = ts; this.t += dt;
     const cr = this.crop, V = this.viewRect(), k = this.viewScale();
     const cv = this.canvas, [cw, ch] = this.canvasSize();
     if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
     const g = this.ctx; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cw, ch);
+    // past the edge of the close-up's grid there is only more open sea
+    if (!this.shape.world) { g.fillStyle = rgb(OPEN_SEA, 0.96); g.fillRect(0, 0, cw, ch); }
     const st = this.state;
     g.filter = st.alive || this.shape.world ? 'none' : 'grayscale(1) brightness(0.7)';
     const r = k / this.dpr;
@@ -427,6 +741,7 @@ export class IslandView {
     g.filter = 'none';
     g.setTransform(k, 0, 0, k, -V.x * k, -V.y * k);
     const t = this.t;
+    this.ambientLow(g, dt, V);
     // water sparkles
     for (const s of this.sparkles) { const a = Math.max(0, Math.sin(t * 1.6 + s.ph)); if (a > 0.2) { g.fillStyle = `rgba(255,255,255,${(a - 0.2) * 0.55})`; g.fillRect(s.x - 2, s.y, 4, 1); } }
     if (st.alive) {
@@ -442,9 +757,9 @@ export class IslandView {
       if (this.train) { const f = (Math.sin(t * 0.5) + 1) / 2; const x = this.train.a.x + (this.train.b.x - this.train.a.x) * f, y = this.train.a.y + (this.train.b.y - this.train.a.y) * f; box(g, x, y, 0.3, 4, [200, 70, 60]); }
     }
     // smoke and steam
-    const smoky = clamp(st.emissions / 60, 0.15, 1.6);
+    const smoky = clamp(st.emissions / 60, 0.15, 1.6), scrubbed = st.upgrades?.includes('scrubbers');
     for (const e of this.emit) {
-      const rate = e.kind === 'steam' ? 3 : st.alive ? 5 * smoky : 0.6;
+      const rate = e.kind === 'steam' ? 3 : st.alive ? 5 * smoky * (scrubbed ? 0.55 : 1) : 0.6;
       if (Math.random() < rate * dt) this.particles.push({ x: e.x, y: e.y, vx: 3 + Math.random() * 4, vy: -8 - Math.random() * 5, r: 2.5, life: 0, max: 4 + Math.random() * 2, kind: e.kind });
     }
     for (const f of this.fires) if (Math.random() < 6 * dt) this.particles.push({ x: f.x + (Math.random() - 0.5) * 10, y: f.y - 4, vx: 2, vy: -10, r: 2, life: 0, max: 2.5, kind: 'coal' });
@@ -452,11 +767,12 @@ export class IslandView {
     for (const p of this.particles) {
       p.x += p.vx * dt; p.y += p.vy * dt; p.r += 3.2 * dt;
       const a = (1 - p.life / p.max) * (p.kind === 'steam' ? 0.55 : 0.5);
-      g.fillStyle = p.kind === 'steam' ? `rgba(250,250,250,${a})` : `rgba(70,66,62,${a})`;
+      g.fillStyle = p.kind === 'steam' ? `rgba(250,250,250,${a})` : scrubbed ? `rgba(196,192,184,${a * 0.85})` : `rgba(70,66,62,${a})`;
       g.beginPath(); g.arc(p.x, p.y, p.r, 0, Math.PI * 2); g.fill();
     }
     // fires
     for (const f of this.fires) { const fl = 4 + Math.sin(t * 12 + f.x) * 1.5; tri(g, f.x, f.y - 6 - fl, f.x - 4, f.y, f.x + 4, f.y, 'rgba(255,140,40,.9)'); tri(g, f.x, f.y - 3 - fl / 2, f.x - 2, f.y, f.x + 2, f.y, 'rgba(255,220,120,.95)'); }
+    this.ambientHigh(g, dt, V);
     // smog: tints only what is drawn
     const smog = this.shape.world ? 0 : clamp((65 - st.env.air) / 60, 0, 1) * (st.disaster?.type === 'airpol' ? 1.3 : 1);
     if (smog > 0.02) {
@@ -484,27 +800,6 @@ export class WorldView extends IslandView {
   constructor(canvas) {
     super(canvas);
     this.set = TOP_SPRITES;
-    this.cam = null; this.marks = { hover: -1, mine: -1, allies: [], dead: [], haze: {} };
-    this.moved = 0; this.baseAt = 0; this.drag = null; this.dragged = false; this.camSeen = '';
-    canvas.addEventListener('wheel', e => {
-      e.preventDefault();
-      if (this.fly) return;
-      this.zoomAt(e.offsetX, e.offsetY, Math.exp(-clamp(e.deltaY, -120, 120) * 0.0022));
-    }, { passive: false });
-    canvas.addEventListener('pointerdown', e => {
-      if (e.button !== 0 || !this.cam || this.fly) return;
-      this.drag = { x: e.clientX, y: e.clientY, cx: this.cam.cx, cy: this.cam.cy }; this.dragged = false;
-    });
-    addEventListener('pointermove', e => {
-      const d = this.drag; if (!d) return;
-      const dx = e.clientX - d.x, dy = e.clientY - d.y;
-      if (!this.dragged && Math.hypot(dx, dy) < 6) return;
-      this.dragged = true; canvas.classList.add('grabbing');
-      const s = this.cam.w / this.cssW();
-      this.cam.cx = d.cx - dx * s; this.cam.cy = d.cy - dy * s; this.clampCam();
-    });
-    // the click that ends a drag is not a click on an island
-    addEventListener('pointerup', () => { if (!this.drag) return; this.drag = null; canvas.classList.remove('grabbing'); setTimeout(() => { this.dragged = false; }); });
     addEventListener('resize', () => { if (this.shape) this.fit(); });
   }
 
@@ -518,7 +813,7 @@ export class WorldView extends IslandView {
     this.baseAt = performance.now();
     const b = this.base; b.width = Math.round(cr.w * dpr); b.height = Math.round(cr.h * dpr);
     const g = b.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
-    const { obj, roadSet, litterSet, seaLitter, flood, look, grassC, waterC, sand, foreignTile } = this.plan();
+    const { obj, roadSet, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile } = this.plan();
     this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null;
     // the open sea is one patterned fill; water near land is drawn tile by tile
     g.fillStyle = seaPattern(g); g.fillRect(cr.x, cr.y, cr.w, cr.h);
@@ -535,6 +830,7 @@ export class WorldView extends IslandView {
         const c = mixc(mixc(waterC, OPEN_SEA, (sh.toLand[k] - 3) / 9), [150, 200, 200], shallow);
         g.fillStyle = rgb(c, 0.95); g.fillRect(x, y, TS, TS);
         g.fillStyle = rgb(c, 1.0 + hash2(i, j, 3) * 0.04); g.fillRect(x + 0.5, y + 0.5, TS - 1, TS - 1);
+        if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, x + TS / 2, y + TS / 2, k, true);
         if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, x + TS / 2, y + TS / 2, k, 2, true);
         else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: x + TS / 2, y: y + TS / 2, ph: hash2(i, j, 11) * 6 });
         continue;
@@ -579,6 +875,15 @@ export class WorldView extends IslandView {
     this.dirty = false;
   }
 
+  tileXY(fi, fj) { return { x: (fi + 0.5) * TS, y: (fj + 0.5) * TS }; }
+  tileAxes() { return [TS, 0, 0, TS]; }
+  tileSize() { return TS; }
+  tileAt(x, y) { const N = this.N, i = Math.floor(x / TS), j = Math.floor(y / TS); return i < 0 || j < 0 || i >= N || j >= N ? -1 : j * N + i; }
+  // seen from above, a cloud sits north-west of its shadow (the sun is in the north-west); far out they
+  // are a soft veil, and close in they thin away so they never hide what you are looking at
+  cloudOffset() { return [-34, -44]; }
+  cloudAlpha() { return clamp(0.36 - (this.zoom() - 1) * 0.09, 0.08, 0.36); }
+
   /** From above a house is only its roof: drawn a little larger, so a town fills its blocks. */
   pieceScale(what) { return what === 'hut' || what === 'house' || what === 'tower' ? 1.35 : 1; }
 
@@ -592,11 +897,6 @@ export class WorldView extends IslandView {
   }
 
   setWorld(map, myId) { this.setShape(map, myId ?? -1, true); if (!this.cam || this.camKey !== this.key) { this.camKey = this.key; this.fit(); } }
-  setMarks(m) { this.marks = { ...this.marks, ...m }; }
-
-  cssW() { return this.canvas.clientWidth || innerWidth; }
-  cssH() { return this.canvas.clientHeight || innerHeight; }
-  sdpr() { return Math.min(2, window.devicePixelRatio || 1); }
 
   /** Every country on screen, the sea running past every edge. */
   fit() {
@@ -607,24 +907,9 @@ export class WorldView extends IslandView {
     // room above for the year bar and below for the dock
     const w = Math.max((x1 - x0 + TS * 6), (y1 - y0 + TS * 6) * 1.2 * A);
     this.bounds = { x0, x1, y0, y1 };
-    this.fitW = w;
+    this.fitW = w; this.minW = w / 9; this.maxW = w * 1.2;
     this.cam = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 + TS * 0.5, w };
     this.changed();
-  }
-  changed() { this.moved = performance.now(); }
-  clampCam() {
-    const b = this.bounds, c = this.cam;
-    c.w = clamp(c.w, this.fitW / 9, this.fitW * 1.2);
-    c.cx = clamp(c.cx, b.x0, b.x1); c.cy = clamp(c.cy, b.y0, b.y1);
-    this.changed();
-  }
-  zoomAt(sx, sy, f) {
-    if (!this.cam) return;
-    const V = this.viewRect(), fx = sx / this.cssW(), fy = sy / this.cssH();
-    const wx = V.x + fx * V.w, wy = V.y + fy * V.h;
-    const w = clamp(this.cam.w / f, this.fitW / 9, this.fitW * 1.2), h = w * this.cssH() / this.cssW();
-    this.cam = { cx: wx - (fx - 0.5) * w, cy: wy - (fy - 0.5) * h, w };
-    this.clampCam();
   }
   /** The camera that shows country `id` filling the screen box `box` ({x, y, w, h} in css px). */
   camFor(id, box) {
@@ -637,54 +922,6 @@ export class WorldView extends IslandView {
     const h = w * Hh / W;
     return { cx: (x0 + x1) / 2 - (box.x + box.w / 2) / W * w + w / 2, cy: (y0 + y1) / 2 - (box.y + box.h / 2) / Hh * h + h / 2, w };
   }
-  /** Glide the camera to `to` over `ms`; resolves when it lands. Input waits meanwhile. */
-  flyTo(to, ms = 650) {
-    if (!this.cam) return Promise.resolve();
-    // flying out shows more than the base holds: draw the base for where it lands first
-    if (to.w > this.cam.w) { const keep = this.cam; this.cam = to; this.renderBase(); this.cam = keep; }
-    const from = { ...this.cam }, t0 = performance.now();
-    return new Promise(done => { this.fly = { from, to, t0, ms, done }; });
-  }
-  stepFly(now) {
-    const f = this.fly; if (!f) return;
-    const u = clamp((now - f.t0) / f.ms, 0, 1), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
-    // zoom in log space, so the glide feels even
-    const lw = Math.log(f.from.w) + (Math.log(f.to.w) - Math.log(f.from.w)) * e, w = Math.exp(lw);
-    const s = (f.from.w === f.to.w) ? e : (f.from.w - w) / (f.from.w - f.to.w);
-    this.cam = { cx: f.from.cx + (f.to.cx - f.from.cx) * s, cy: f.from.cy + (f.to.cy - f.from.cy) * s, w };
-    this.changed();
-    if (u >= 1) { this.fly = null; f.done(); }
-  }
-  frame(ts) { this.stepFly(performance.now()); super.frame(ts); }
-  wantBase() { return !this.fly && this.moved > this.baseAt && performance.now() - this.moved > 140 && !this.drag; }
-
-  /** How far in you are: 1 when the whole world shows. */
-  zoom() { return this.fitW / (this.cam?.w || this.fitW); }
-
-  viewRect() { const c = this.cam, h = c.w * this.cssH() / this.cssW(); return { x: c.cx - c.w / 2, y: c.cy - h / 2, w: c.w, h }; }
-  viewScale() { return this.canvasSize()[0] / this.cam.w; }
-  canvasSize() { return [Math.round(this.cssW() * this.sdpr()), Math.round(this.cssH() * this.sdpr())]; }
-  // the base holds a margin round the view, so a short pan shows no edge; it is redrawn once you stop moving
-  frameIsland() { const V = this.viewRect(), m = 0.18; return { x: V.x - V.w * m, y: V.y - V.h * m, w: V.w * (1 + 2 * m), h: V.h * (1 + 2 * m) }; }
-  baseScale() { return this.viewScale(); }
-
-  /** Map coordinates (the world map's own pixels) to world-view pixels, and to the screen. */
-  mapToWorld(mx, my) {
-    const sh = this.shape;
-    return { x: (mx / sh.cell - sh.sx) / sh.step * TS, y: (my / sh.cell - sh.sy) / sh.step * TS };
-  }
-  worldToScreen(x, y) { const V = this.viewRect(); return [(x - V.x) / V.w * this.cssW(), (y - V.y) / V.h * this.cssH()]; }
-  mapToScreen(mx, my) { const p = this.mapToWorld(mx, my); return this.worldToScreen(p.x, p.y); }
-
-  /** Which country is under this screen point (px from the canvas' corner)? -1 for the sea. */
-  countryAt(sx, sy) {
-    if (!this.shape || !this.cam) return -1;
-    const V = this.viewRect(), N = this.N, sh = this.shape;
-    const i = Math.floor((V.x + sx / this.cssW() * V.w) / TS), j = Math.floor((V.y + sy / this.cssH() * V.h) / TS);
-    if (i < 0 || j < 0 || i >= N || j >= N) return -1;
-    return sh.anyLand[j * N + i] ? sh.owner[j * N + i] : -1;
-  }
-
   /** The coastline (and borders) of one country, as one path in world-view pixels. */
   outline(id) {
     if (this.outlines.has(id)) return this.outlines.get(id);
@@ -711,31 +948,7 @@ export class WorldView extends IslandView {
       grd.addColorStop(0, `rgba(104, 96, 80, ${0.5 * a})`); grd.addColorStop(1, 'rgba(104, 96, 80, 0)');
       g.fillStyle = grd; g.fillRect(p.x - r, p.y - r, r * 2, r * 2);
     }
-    // outlines: yours gold, allies teal, the one under the pointer (or open) white
-    g.lineJoin = 'round'; g.lineCap = 'round';
-    const line = (id, colour, w) => { if (id == null || id < 0) return; g.strokeStyle = colour; g.lineWidth = w * d / k; g.stroke(this.outline(id)); };
-    for (const id of mk.allies) line(id, 'rgba(120, 230, 210, .85)', 2);
-    line(mk.mine, 'rgba(255, 214, 120, .95)', 2.4);
-    if (mk.hover !== mk.mine) line(mk.hover, 'rgba(255, 255, 255, .95)', 2.4);
-    // names, at a size you can read however far in you are
-    g.setTransform(d, 0, 0, d, 0, 0);
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    const z = Math.pow(this.zoom(), 0.35);
-    for (const c of map.countries) {
-      const [x, y] = this.worldToScreen(...Object.values(this.mapToWorld(c.label.x, c.label.y)));
-      if (x < -200 || y < -50 || x > this.cssW() + 200 || y > this.cssH() + 50) continue;
-      const size = clamp(Math.sqrt(c.area) * 0.22 * z, 12, 30);
-      g.font = `600 ${size}px "Cinzel", "Trajan Pro", Georgia, serif`;
-      if ('letterSpacing' in g) g.letterSpacing = '2px';
-      g.shadowColor = 'rgba(10, 18, 16, 0.9)'; g.shadowBlur = 6;
-      g.fillStyle = c.id === mk.hover ? '#ffffff' : mk.dead.includes(c.id) ? 'rgba(180, 180, 180, 0.8)' : c.id === mk.mine ? '#ffe2a0' : 'rgba(244, 238, 220, 0.96)';
-      g.fillText(c.name.toUpperCase(), x, y - 14 * z);
-      if ('letterSpacing' in g) g.letterSpacing = '0px';
-      g.shadowBlur = 0;
-    }
-    // tell the page when the view moved, so markers and cards can follow
-    const sig = this.cam.cx.toFixed(1) + ',' + this.cam.cy.toFixed(1) + ',' + this.cam.w.toFixed(1) + ',' + this.cssW() + 'x' + this.cssH();
-    if (sig !== this.camSeen) { this.camSeen = sig; this.onCamera?.(); }
+    this.drawMarks(g, k, V);
   }
 }
 
@@ -753,6 +966,36 @@ function seaPattern(g) {
 }
 
 // ---------- drawing helpers ----------
+// a reed bed on the water's edge: a soft green patch and a few stems (from above: clumps)
+function reedBed(g, x, y, k, top) {
+  const r = n => hash2(k, n, 59);
+  if (top) {
+    for (let n = 0; n < 5; n++) circle(g, x + (r(n) - 0.5) * 11, y + (r(n + 9) - 0.5) * 11, 1.4 + r(n + 20) * 1.2, n % 2 ? 'rgb(104,146,74)' : 'rgb(80,124,64)');
+    return;
+  }
+  g.fillStyle = 'rgba(92, 136, 70, .5)'; g.beginPath(); g.ellipse(x, y, 9, 4, 0, 0, Math.PI * 2); g.fill();
+  g.lineWidth = 1.1;
+  for (let n = 0; n < 7; n++) {
+    const sx = x + (r(n) - 0.5) * 14, sy = y + (r(n + 9) - 0.5) * 5, h = 4 + r(n + 20) * 5;
+    g.strokeStyle = n % 3 ? 'rgb(86,128,62)' : 'rgb(120,156,78)'; line(g, sx, sy, sx + (r(n + 30) - 0.5) * 2, sy - h);
+    if (n % 3 === 0) { g.fillStyle = 'rgb(122,92,60)'; g.fillRect(sx - 0.6, sy - h - 2, 1.2, 2.4); }
+  }
+}
+// a boat's hull in tile units, bow to +x
+function hull(g, dx, dy) {
+  g.beginPath(); g.moveTo(0.3 + dx, dy); g.quadraticCurveTo(0.12 + dx, 0.13 + dy, -0.25 + dx, 0.1 + dy);
+  g.lineTo(-0.25 + dx, -0.1 + dy); g.quadraticCurveTo(0.12 + dx, -0.13 + dy, 0.3 + dx, dy); g.closePath(); g.fill();
+}
+// a soft round puff of cloud, and its shadow, drawn once and scaled
+let puffC = null, shadeC = null;
+function puffCanvas(c0) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const q = c.getContext('2d'), grd = q.createRadialGradient(32, 32, 2, 32, 32, 32);
+  grd.addColorStop(0, `rgba(${c0},.8)`); grd.addColorStop(0.45, `rgba(${c0},.5)`); grd.addColorStop(1, `rgba(${c0},0)`);
+  q.fillStyle = grd; q.fillRect(0, 0, 64, 64); return c;
+}
+const PUFF = () => (puffC ||= puffCanvas('255,255,255'));
+const PUFF_SHADE = () => (shadeC ||= puffCanvas('18,34,40'));
 // bits of rubbish on a tile: paper, bottles, cans (or brown scum and bottles afloat)
 const TRASH = [[236, 230, 214], [104, 156, 196], [196, 84, 62], [216, 196, 104]];
 function specks(g, x, y, k, n, wet, front) {

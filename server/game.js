@@ -1,7 +1,7 @@
 // The game engine. Holds the full secret state of one game and hands each player
 // only what they are allowed to see (viewFor).
 import { generateMap, mulberry32, hashSeed } from '../shared/mapgen.js';
-import { RES, RES_NAMES, RULES as R, SEVERITY, DISASTERS, UPGRADES, UPGRADE, POLICIES } from '../shared/rules.js';
+import { RES, RES_NAMES, RULES as R, SEVERITY, DISASTERS, UPGRADES, UPGRADE, SERVICE_CATS, POLICIES } from '../shared/rules.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const between = (rng, [a, b]) => a + rng() * (b - a);
@@ -79,7 +79,7 @@ export class Game {
     this.over = false;
     this.result = null;
     this.rollWeather();
-    this.addNews(null, `Year 1 begins. Global Warming is at ${this.warming}, Climate Change at ${this.climate}. Every country runs on coal and its people live in polluted conditions. Save the planet within ${years} years, or everyone loses.`, 'year');
+    this.addNews(null, `Year 1. Warming ${this.warming}, Climate ${this.climate}. Every nation runs on coal. Cool the planet in ${years} years, or everyone loses.`, 'year');
     // solo: the human player never runs out of gold or goods
     for (const id of settings.unlimited || []) { const c = this.countryOf(id); if (c) c.unlimited = true; }
     this.refill();
@@ -109,15 +109,19 @@ export class Game {
   envFactors(c, seaAvg = this.seaAverage()) {
     const has = id => c.upgrades.includes(id);
     const edu = (has('schools') ? R.eduSchools : 0) + (has('colleges') ? R.eduColleges : 0) + (has('university') ? R.eduUniversity : 0);
-    const litter = c.pop / 1000 * Math.max(0, 1 - edu);
+    const recycle = this.upSum(c, 'litterCut'), held = Math.min(0.8, this.upSum(c, 'runoffCut'));
+    const litter = c.pop / 1000 * Math.max(0, 1 - edu) * Math.max(0, 1 - recycle);
+    const sea = (seaAvg - c.env.water) * R.seaMix;
     return {
-      edu: Math.min(1, edu),
+      edu: Math.min(1, edu), recycle: Math.min(1, recycle), held,
       litterLand: r1(litter * R.litterLand), litterWater: r1(litter * R.litterWater),
       fallout: r1(Math.max(0, 50 - c.env.air) * R.fallout),
-      runoff: r1(Math.max(0, 50 - c.env.land) * R.runoff),
-      sea: r1((seaAvg - c.env.water) * R.seaMix),
+      runoff: r1(Math.max(0, 50 - c.env.land) * R.runoff * (1 - held)),
+      sea: r1(this.upSum(c, 'seaGuard') ? Math.max(0, sea) : sea),
     };
   }
+  /** The sum of one effect over everything a country has built. */
+  upSum(c, key) { return c.upgrades.reduce((s, u) => s + (+UPGRADE[u][key] || 0), 0); }
   seaAverage() {
     const a = this.alive();
     return a.length ? a.reduce((s, c) => s + c.env.water, 0) / a.length : 50;
@@ -125,7 +129,7 @@ export class Game {
 
   living(c) {
     const env = (c.env.air + c.env.land + c.env.water) / 3;
-    const services = c.upgrades.filter(u => UPGRADE[u].cat !== 'Energy').length * 4;
+    const services = c.upgrades.filter(u => SERVICE_CATS.includes(UPGRADE[u].cat)).length * 4;
     const work = { relaxed: 3, normal: 0, overtime: -4 }[c.policies.work];
     return clamp(0.75 * env + services + work - c.shortfall * R.hungerLiving, 0, 100);
   }
@@ -207,7 +211,7 @@ export class Game {
     if (!['agri', 'oil', 'copper'].includes(resource)) return { error: 'Pick agriculture, oil & gas or copper.' };
     c.retrained = resource;
     if (resource !== 'agri') c.reserves[resource] += Math.round(R.reserves[resource] * 0.5);
-    this.addNews(c.id, `Your coal workers have retrained for ${RES_NAMES[resource]}. It now produces at ${R.retrainEff * 100}% efficiency.`, 'good');
+    this.addNews(c.id, `Your coal workers retrained for ${RES_NAMES[resource]} (${R.retrainEff * 100}%).`, 'good');
   }
   do_build(c, { id }) {
     const u = UPGRADE[id];
@@ -228,7 +232,7 @@ export class Game {
     c.gold -= b.gold;
     for (const r of RES) { c.stock[r] -= b[r]; value += b[r] * R.refPrice[r]; }
     c.contributed += value; this.contribYear += value;
-    this.addNews(c.id, `You secretly contributed ${Math.round(value)} gold worth to the global crisis fund.`, 'good');
+    this.addNews(c.id, `You gave ${Math.round(value)} gold worth to the crisis fund, in secret.`, 'good');
   }
   do_payDisaster(c, { amount }) {
     const d = c.disaster;
@@ -261,7 +265,7 @@ export class Game {
     if (pub && this.trades.filter(o => o.from === c.id && o.public && o.status === 'pending').length >= 3) return { error: 'You already have 3 public offers up. Withdraw one first.' };
     const offer = { id: this.nextId++, from: c.id, to: pub ? null : t.id, public: pub, give: g, get: w, status: 'pending', year: this.year };
     this.trades.push(offer);
-    if (pub) this.addNews(null, `${c.name} posted a public trade offer. Anyone can take it.`, 'trade');
+    if (pub) this.addNews(null, `${c.name} posted a public trade offer.`, 'trade');
     else this.addNews(t.id, `${c.name} sent you a trade offer.`, 'trade');
     return { ok: true, id: offer.id };
   }
@@ -308,7 +312,7 @@ export class Game {
       const key = pairKey(c.id, f.id);
       this.alliances.add(key);
       this.chats[key] ||= [];
-      this.addNews(f.id, `${c.name} accepted your alliance. You can now see each other's resources and chat privately.`, 'ally');
+      this.addNews(f.id, `${c.name} accepted your alliance.`, 'ally');
       this.addNews(c.id, `You are now allied with ${f.name}.`, 'ally');
     } else {
       this.addNews(f.id, `${c.name} declined your alliance request.`, 'ally');
@@ -390,7 +394,7 @@ export class Game {
         cost: Math.round(between(this.rng, sev.cost) * (1 + this.climate / 100)),
         deadline: sev.deadline, collapse: 0, paid: 0,
       };
-      this.addNews(null, `⚠️ ${sev.name} disaster in ${c.name}: ${t.name}. Fixing it costs ${c.disaster.cost} gold within ${sev.deadline} years.`, 'disaster');
+      this.addNews(null, `⚠️ ${c.name}: ${t.name} (${sev.name.toLowerCase()}). ${c.disaster.cost} gold to fix, ${sev.deadline} years left.`, 'disaster');
     }
   }
 
@@ -438,7 +442,8 @@ export class Game {
       const running = c.pop * R.servicesPerPop * (c.upgrades.includes('roads') ? 0.9 : 1) + c.buildCost * R.upkeepRate;
       c.gold += taxes + tourism + mined - running;
       let treasury = 0;
-      if (c.gold > R.treasuryAbove) { treasury = (c.gold - R.treasuryAbove) * R.treasuryRate; c.gold -= treasury; }
+      // no hoarding upkeep on the solo player's endless gold
+      if (c.gold > R.treasuryAbove && !c.unlimited) { treasury = (c.gold - R.treasuryAbove) * R.treasuryRate; c.gold -= treasury; }
       c.lastReport = {
         produced: Object.fromEntries(RES.map(r => [r, Math.round(p[r])])), foodNeed: Math.round(foodNeed), shortfall: r1(c.shortfall),
         energyNeed: Math.round(need), cleanEnergy: this.cleanEnergy(c), energyRatio: r1(c.energyRatio), co2: Math.round(co2),
@@ -451,10 +456,11 @@ export class Game {
       const has = id => c.upgrades.includes(id);
       const f = this.envFactors(c, seaAvg);
       c.lastReport.env = f;
-      c.env.air += 2 + (has('transit') ? 3 : 0) - co2 * 0.1 * pollMult - cd;
-      c.env.land += R.envHeal - (p.coal * 0.04 + p.copper * 0.05) * pollMult - (c.landUse.agri > 60 ? 1 : 0) - cd
+      const up = k => this.upSum(c, k), cut = k => Math.max(0, 1 - up(k));
+      c.env.air += 2 + up('air') - co2 * 0.1 * pollMult * cut('airCut') - cd;
+      c.env.land += R.envHeal + up('land') - (p.coal * 0.04 + p.copper * 0.05) * pollMult * cut('mineCut') - (c.landUse.agri > 60 && !up('farmOk') ? 1 : 0) - cd
         - f.litterLand - f.fallout;
-      c.env.water += R.envHeal + (has('watertreat') ? 3 : 0) + (has('cleanwater') ? 3 : 0) - (p.copper * 0.05 + p.oil * 0.03) * pollMult - cd
+      c.env.water += R.envHeal + up('water') - (p.copper * 0.05 + p.oil * 0.03) * pollMult * cut('waterCut') - cd
         - f.litterWater - f.fallout - f.runoff + f.sea;
       if (c.disaster) c.env[c.disaster.env] -= SEVERITY[c.disaster.severity].envHit;
       for (const k in c.env) c.env[k] = r1(clamp(c.env[k], 0, 100));
@@ -507,7 +513,7 @@ export class Game {
         if (d.collapse) d.collapse++;
         else if (--d.deadline <= 0) {
           d.collapse = 1;
-          this.addNews(null, `🔥 ${c.name} missed the deadline for its ${d.name.toLowerCase()} and is collapsing! It can still be saved for ${this.disasterLeft(d)} gold.`, 'disaster');
+          this.addNews(null, `🔥 ${c.name} is collapsing! ${this.disasterLeft(d)} gold can still save it.`, 'disaster');
         }
         if (d.collapse > R.collapseYears) { this.eliminate(c, 'collapsed after an unfixed disaster'); continue; }
       }
@@ -520,21 +526,15 @@ export class Game {
     this.year++;
     for (const c of this.alive()) c.ready = false;
     this.rollWeather();
-    this.addNews(null, `📅 Year ${this.year} begins. Global Warming ${this.warming} (${dW >= 0 ? '+' : ''}${r1(dW * speed)}), Climate Change ${this.climate}.${onTarget ? ` On target! Hold it for ${this.settings.hold} years at the end to win.` : ''}${this.warming >= R.emergencyAt ? ' 🚨 CLIMATE EMERGENCY: contributions count double.' : ''}`, 'year');
+    this.addNews(null, `📅 Year ${this.year}. Warming ${this.warming} (${dW >= 0 ? '+' : ''}${r1(dW * speed)}), Climate ${this.climate}.${onTarget ? ' On target!' : ''}${this.warming >= R.emergencyAt ? ' 🚨 Emergency: gifts count double.' : ''}`, 'year');
     for (const c of this.alive()) {
       const rep = c.lastReport;
-      const bits = [`taxes +${rep.taxes}`];
-      if (rep.tourism) bits.push(`tourism +${rep.tourism}`);
-      if (rep.mined) bits.push(`mines +${rep.mined}`);
-      bits.push(`running costs −${rep.running}`);
-      if (rep.treasury) bits.push(`treasury upkeep −${rep.treasury}`);
-      if (rep.fee) bits.push(`carbon fee −${rep.fee}`);
-      if (rep.dividend) bits.push(`carbon dividend +${rep.dividend}`);
-      this.addNews(c.id, `Year ${ended} report: ${bits.join(', ')}.`, 'report');
-      if (rep.shortfall > 0.05) this.addNews(c.id, `🍞 Your people went hungry: ${Math.round(rep.shortfall * 100)}% of food was missing. Buy or grow more agriculture.`, 'bad');
-      if (rep.energyRatio < 0.99) this.addNews(c.id, `⚡ Energy shortage: only ${Math.round(rep.energyRatio * 100)}% of the energy you needed. Production will be lower. Get coal, oil & gas or clean energy.`, 'bad');
-      if (c.weather <= 0.75) this.addNews(c.id, `🌧️ Bad weather forecast this year: farms will produce ${Math.round(c.weather * 100)}%.`, 'info');
-      if (c.weather >= 1.2) this.addNews(c.id, `☀️ Great weather this year: farms will produce ${Math.round(c.weather * 100)}%.`, 'info');
+      const net = rep.taxes + (rep.tourism || 0) + (rep.mined || 0) + (rep.dividend || 0) - rep.running - (rep.treasury || 0) - (rep.fee || 0);
+      this.addNews(c.id, `Year ${ended}: ${net >= 0 ? '+' : '−'}${Math.abs(net).toLocaleString('en-US')} gold. Details in your Nation.`, 'report');
+      if (rep.shortfall > 0.05) this.addNews(c.id, `🍞 Hunger: ${Math.round(rep.shortfall * 100)}% of your food was missing.`, 'bad');
+      if (rep.energyRatio < 0.99) this.addNews(c.id, `⚡ Energy shortage: only ${Math.round(rep.energyRatio * 100)}% met, so output drops.`, 'bad');
+      if (c.weather <= 0.75) this.addNews(c.id, `🌧️ Bad weather: farms at ${Math.round(c.weather * 100)}% this year.`, 'info');
+      if (c.weather >= 1.2) this.addNews(c.id, `☀️ Great weather: farms at ${Math.round(c.weather * 100)}% this year.`, 'info');
     }
     this.spawnDisasters();
   }

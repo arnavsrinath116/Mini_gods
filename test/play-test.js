@@ -4,6 +4,7 @@
 import { spawn } from 'child_process';
 import { io } from 'socket.io-client';
 import assert from 'assert/strict';
+import { UPGRADES } from '../shared/rules.js';
 
 const PORT = 3999 + Math.floor(Math.random() * 500);
 const URL = `http://localhost:${PORT}`;
@@ -159,6 +160,29 @@ try {
   ok(A.view.result.reckoning.every(r => typeof r.contributed === 'number'), 'contributions revealed at the end');
   ok((await A.act('build', { id: 'solar' })).error, 'no actions after game over');
   console.log(`  result: ${A.view.result.win ? 'WIN' : 'LOSS'}, podium ${A.view.result.ranked.map(id => A.view.countries[id].name).join(', ')}`);
+
+  // the clean-up upgrades each do their job: the same game, one year on, with and without each
+  {
+    const { Game } = await import('../server/game.js');
+    const base = JSON.stringify(new Game([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }]));
+    const after = (ups, tweak) => {
+      const g = Game.fromJSON(JSON.parse(base)), c = g.countries[0];
+      c.upgrades.push(...ups); tweak?.(g, c); g.resolveYear(); return c.env;
+    };
+    const plain = after([]);
+    const heavy = (g, c) => { c.landUse = { agri: 80, coal: 10, oil: 5, copper: 5 }; };
+    const dirtySea = (g, c) => { c.env.water = 70; for (const o of g.countries.slice(1)) o.env.water = 10; };
+    ok(after(['forests']).air > plain.air && after(['forests']).land > plain.land, 'reforestation cleans air and land');
+    ok(after(['scrubbers']).air > plain.air, 'scrubbers cut smoke');
+    ok(after(['evs']).air >= plain.air + 3.9, 'electric vehicles clean the air');
+    ok(after(['recycling']).land > plain.land && after(['recycling']).water > plain.water, 'recycling cuts litter');
+    ok(after(['reclaim']).land > plain.land, 'mine reclamation cleans the land');
+    ok(after(['regen'], heavy).land >= after([], heavy).land + 3.9, 'regenerative farming lets you farm hard');
+    ok(after(['wetlands']).water > plain.water + 2, 'wetlands clean the water and hold back runoff');
+    ok(after(['wastewater']).water >= plain.water, 'wastewater filters never hurt');
+    ok(after(['oceanclean'], dirtySea).water > after([], dirtySea).water + 4, 'the cleanup fleet keeps dirty seas away');
+    ok(UPGRADES.filter(u => ['Clean air', 'Clean land', 'Clean water'].includes(u.cat)).length === 9, 'three clean-up upgrades for air, land and water');
+  }
 
   console.log(`\n✅ All ${checks} checks passed.`);
   for (const p of [A, C, B2]) p.s.close();

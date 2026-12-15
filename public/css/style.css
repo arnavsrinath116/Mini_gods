@@ -169,6 +169,7 @@ body.ui-off .hud > * { opacity: 0 !important; pointer-events: none !important; }
 
 /* with a side panel open, the HUD re-centres in the map space left of it */
 :root { --panel: 0px; }
+@media (min-width: 1001px) { body.island-open { --panel: 452px; } }
 body.drawer-open { --panel: calc(min(430px, 100vw - 28px) + 14px); }
 .dock { left: calc((100vw - var(--panel)) / 2) !important; }
 .hud-top { left: max(calc((100vw - var(--panel)) / 2), 640px) !important; }
@@ -282,22 +283,35 @@ body.drawer-open .hud-tr { opacity: 0; pointer-events: none; }
 .mini-stats .v { font-size: 17px; font-weight: 600; }
 
 /* ---------- island close-up ---------- */
-.island { position: fixed; inset: 0; z-index: 25; display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; background: radial-gradient(ellipse at 35% 45%, #1d3a48 0%, #0d1b23 60%, #071016 100%); animation: zoomIn .4s var(--ease); }
-.island.closing { animation: zoomOut .3s var(--ease) forwards; }
-/* the world camera has already flown down onto the island, so the close-up only settles in over it */
-@keyframes zoomIn { from { opacity: 0; transform: scale(.88); } to { opacity: 1; transform: none; } }
-@keyframes zoomOut { to { opacity: 0; transform: scale(.88); } }
+/* The close-up is one full-screen scene, not a card: the world camera flies down onto your island,
+   the close-up takes over in the same place (.show-map), and only then do its panels slide in (.show-ui). */
+.island { position: fixed; inset: 0; z-index: 25; }
+.island-stage { position: absolute; inset: 0; opacity: 0; transform: scale(.93); transform-origin: var(--fo, 35% 50%);
+  transition: opacity .55s cubic-bezier(.3, .7, .3, 1), transform .9s cubic-bezier(.16, 1, .3, 1); }
+.island.show-map .island-stage { opacity: 1; transform: none; }
+.island.leaving .island-stage { transition: opacity .42s ease-in, transform .5s ease-in; }
+.island-panel, .island-head, .isle-chips { opacity: 0; transition: opacity .32s ease, transform .5s cubic-bezier(.16, 1, .3, 1); }
+.island-panel { position: absolute; top: 16px; right: 16px; bottom: 16px; width: 420px; transform: translateX(56px); }
+.island-head { transform: translateY(-18px); }
+.isle-chips { transform: translateY(-12px); }
+.island.show-ui .island-panel, .island.show-ui .island-head, .island.show-ui .isle-chips { opacity: 1; transform: none; }
+.island.show-ui .island-head { transition-delay: .06s; }
+.island.show-ui .isle-chips { transition-delay: .14s; }
+.island.leaving .island-panel, .island.leaving .island-head, .island.leaving .isle-chips { transition-duration: .2s; transition-delay: 0s; }
 /* while the camera flies in, the map's chrome steps aside */
 body.island-flying #markers, body.island-flying .hud-tl, body.island-flying .hud-top, body.island-flying .hud-tr, body.island-flying .hud-br, body.island-flying .dock { opacity: 0; pointer-events: none; transition: opacity .25s; }
 body.island-flying #world { pointer-events: none; }
-.island-stage { position: relative; display: grid; place-items: center; min-height: 0; overflow: hidden; padding: 70px 0 50px; }
+/* the focus pull: the map blurs as the close-up takes over, and sharpens again as you fly back out */
+#world { transition: filter .45s ease; }
+body.island-handoff #world { filter: blur(7px) brightness(.9); }
 /* the close-up fills the whole stage: the sea and the islands around yours run past every edge */
 #iso { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.island-stage { border-radius: 18px; }
-.island-stage::after { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
-  background: radial-gradient(ellipse 80% 75% at 50% 55%, transparent 55%, color-mix(in srgb, var(--sky-b, #0d1b23) 70%, transparent) 100%); }
+.island-stage { overflow: hidden; }
+/* a soft vignette, so the panels read over the sea */
+.island-stage::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 75% 80% at 36% 55%, transparent 58%, color-mix(in srgb, var(--sky-b, #0d1b23) 55%, transparent) 100%); }
 .island-head, .isle-chips { z-index: 2; }
-.island-head { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; align-items: flex-start; gap: 16px; }
+.island-head { position: absolute; top: 20px; left: 22px; right: 458px; display: flex; align-items: flex-start; gap: 16px; text-shadow: 0 2px 12px rgba(0, 0, 0, .55); }
 .isle-title h1 { margin: 0; font: 700 34px/1.05 var(--display); letter-spacing: .07em; }
 .isle-title .dim { font-size: 13px; margin-top: 4px; }
 .civ { margin-left: auto; width: 250px; padding: 12px 14px; border-radius: 14px; background: rgba(8, 14, 18, .6); border: 1px solid var(--hair); backdrop-filter: blur(10px); }
@@ -305,11 +319,12 @@ body.island-flying #world { pointer-events: none; }
 .civ .bar { margin: 8px 0 5px; height: 7px; }
 .civ .bar > i { background: linear-gradient(90deg, #a9843f, #f7e2ab); }
 .civ .fine { display: flex; justify-content: space-between; }
-.isle-chips { position: absolute; left: 6px; bottom: 6px; display: flex; flex-wrap: wrap; gap: 8px; }
+.isle-chips { position: absolute; left: 22px; top: 150px; right: 720px; display: flex; flex-wrap: wrap; gap: 8px; pointer-events: none; }
+.isle-chips > * { pointer-events: auto; }
 .isle-chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; background: rgba(8, 14, 18, .62); border: 1px solid var(--hair-2); backdrop-filter: blur(10px); font-size: 13px; }
 .isle-chip .ic { width: 17px; height: 17px; }
 .isle-chip b { font-weight: 600; }
-.island-panel { display: flex; flex-direction: column; min-height: 0; padding: 14px 0 0; background: var(--glass-hi); }
+.island-panel { display: flex; flex-direction: column; min-height: 0; padding: 14px 0 0; background: var(--glass-hi); z-index: 3; }
 .island-panel > .seg { margin: 0 18px 4px; align-self: flex-start; }
 .ipane { flex: 1; overflow-y: auto; padding: 8px 20px 26px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.15) transparent; }
 
@@ -418,20 +433,32 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .reckon .num { text-align: right; font-variant-numeric: tabular-nums; }
 .reckon tr.dead td { color: var(--faint); }
 
-/* ---------- tour ---------- */
-.tour { position: fixed; inset: 0; z-index: 70; pointer-events: none; visibility: hidden; }
-.tour.on { visibility: visible; pointer-events: auto; }
-.tour-spot { position: fixed; border-radius: 16px; box-shadow: 0 0 0 9999px rgba(3, 6, 9, .72), 0 0 0 2px rgba(232, 199, 122, .85), 0 0 30px 4px rgba(232, 199, 122, .35); transition: all .5s var(--ease); pointer-events: none; }
-.tour-card { position: fixed; padding: 18px 20px 14px; border-radius: 16px; background: rgba(14, 20, 26, .97); border: 1px solid rgba(232, 199, 122, .35); box-shadow: 0 30px 60px -20px rgba(0, 0, 0, .9); transition: left .45s var(--ease), top .45s var(--ease); }
-.tour-step { font: 600 10.5px var(--ui); letter-spacing: .16em; text-transform: uppercase; color: var(--gold); }
-.tour-title { margin: 6px 0 6px; font: 700 20px var(--display); letter-spacing: .05em; }
-.tour-body { margin: 0 0 14px; color: var(--dim); font-size: 14px; line-height: 1.55; }
-.tour-body b { color: var(--text); font-weight: 600; }
-.tour-actions { display: flex; gap: 6px; align-items: center; }
+/* ---------- tutorial video ---------- */
+.tour { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 24px; background: rgba(3, 6, 9, .62); backdrop-filter: blur(3px); opacity: 0; visibility: hidden; transition: opacity .35s var(--ease), visibility 0s .35s; }
+.tour.on { opacity: 1; visibility: visible; transition: opacity .35s var(--ease); }
+.tv { width: min(760px, 100%); padding: 14px 14px 12px; border-radius: 18px; background: rgba(14, 20, 26, .97); border: 1px solid rgba(232, 199, 122, .35); box-shadow: 0 40px 80px -24px rgba(0, 0, 0, .9); transform: translateY(14px) scale(.97); transition: transform .45s var(--ease); }
+.tour.on .tv { transform: none; }
+.tv-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 10px; }
+.tv-tag { font: 700 17px var(--display); letter-spacing: .05em; }
+.tv-len { font: 600 10.5px var(--ui); letter-spacing: .16em; text-transform: uppercase; color: var(--gold); }
+.tv-frame { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #0b1218; }
+.tv-video { display: block; width: 100%; height: 100%; object-fit: cover; cursor: pointer; }
+.tv-play { position: absolute; left: 50%; top: 50%; width: 68px; height: 68px; margin: -34px 0 0 -34px; border-radius: 50%; border: 1px solid rgba(232, 199, 122, .6); background: rgba(10, 14, 19, .78); color: #f3e6c4; display: grid; place-items: center; cursor: pointer; opacity: 0; pointer-events: none; transform: scale(.9); transition: opacity .25s, transform .25s var(--ease); }
+.tv-play svg { margin-left: 4px; }
+.tour.paused .tv-play, .tour.ended .tv-play { opacity: 1; pointer-events: auto; transform: none; }
+.tv-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255, 255, 255, .12); }
+.tv-bar i { display: block; height: 100%; width: 0; background: var(--gold); transition: width .25s linear; }
+.tv-foot { display: flex; align-items: center; gap: 14px; padding: 12px 2px 0; }
+.tv-foot p { flex: 1; margin: 0; color: var(--dim); font-size: 13.5px; line-height: 1.5; }
+.tour.ended .tv-foot .btn { box-shadow: 0 0 0 3px rgba(232, 199, 122, .3); }
+@media (max-width: 560px) { .tv-foot { flex-direction: column; align-items: stretch; } }
 
 /* ---------- small screens ---------- */
 @media (max-width: 1000px) {
-  .island { grid-template-columns: 1fr; grid-template-rows: 46vh 1fr; overflow: hidden; }
+  .island-stage { bottom: auto; height: 46vh; }
+  .island-panel { top: 46vh; left: 12px; right: 12px; bottom: 12px; width: auto; transform: translateY(40px); }
+  .island-head { right: 22px; }
+  .isle-chips { right: 22px; bottom: auto; top: calc(46vh - 52px); }
   .civ { width: 200px; }
   .isle-title h1 { font-size: 24px; }
   .hud-tl { flex-wrap: wrap; max-width: calc(100vw - 140px); gap: 10px; }
@@ -471,16 +498,70 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 
 .loader p { margin: 8px 0 0; max-width: 420px; font-size: 14px; color: var(--dim); min-height: 1.5em; }
 .loader .hint { display: block; margin-top: 6px; font-size: 12.5px; color: var(--faint); }
 
-/* why land and water are changing */
-.why { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 7px; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
-.why li { position: relative; padding-left: 14px; }
-.why li::before { content: ''; position: absolute; left: 0; top: .55em; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); }
-.why li.good::before { background: var(--good); }
+/* why land and water are changing: one line each */
+.why { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; font-size: 12.5px; color: var(--dim); }
+.why li { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 3px 4px 3px 8px; border-radius: 9px; background: rgba(239, 125, 106, .06); cursor: help; }
+.why li.good { background: rgba(143, 211, 168, .06); }
+.why li > .ic { width: 14px; height: 14px; color: var(--bad); flex-shrink: 0; }
+.why li.good > .ic { color: var(--good); }
 .why b { color: var(--text); font-weight: 600; }
+.why .d { display: inline-flex; gap: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.why .d > span { display: inline-flex; align-items: center; gap: 2px; }
+.why .d .ic { width: 12px; height: 12px; opacity: .85; }
+.why .fix { margin-left: auto; }
+
+/* small effect tags: an icon and a number in place of a sentence */
+.fxs { display: flex; flex-wrap: wrap; gap: 5px; }
+.fx { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--good); background: rgba(143, 211, 168, .1); white-space: nowrap; }
+.fx .ic { width: 12px; height: 12px; }
+.fx.dim { color: var(--dim); background: rgba(255, 255, 255, .05); }
+.lu-note { margin: -2px 0 10px; }
+.fix { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 3px 9px 3px 6px; border-radius: 999px; border: 1px solid rgba(232, 199, 122, .35); background: rgba(232, 199, 122, .08); color: var(--gold-hi); font: 600 11px var(--ui); cursor: pointer; transition: background .2s, border-color .2s; }
+.fix:hover { background: rgba(232, 199, 122, .18); border-color: rgba(232, 199, 122, .6); }
+.fix .ic { width: 11px; height: 11px; }
+.kv3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+.kv3 > div { padding: 7px 10px; border-radius: 10px; background: rgba(255, 255, 255, .035); border: 1px solid var(--hair-2); cursor: help; }
+.kv3 span { display: block; font-size: 10.5px; color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
+.kv3 b { font-size: 14.5px; font-weight: 600; white-space: nowrap; }
+.kv3 small { font-size: 11px; color: var(--faint); font-weight: 500; }
+.mix-key { align-items: center; }
+.row-btns { display: flex; gap: 8px; margin-top: 10px; }
+.build-key { display: flex; align-items: center; gap: 6px; margin: 6px 0 14px; font-size: 11.5px; color: var(--faint); cursor: help; }
+.build-key .ic { width: 13px; height: 13px; }
+.build-key > span { opacity: .6; }
+.upg .fxs { grid-column: 1; margin: 2px 0 1px; }
+.upg { cursor: default; }
+.upg.flash { animation: flash 1.4s var(--ease); }
+@keyframes flash { 0%, 40% { border-color: rgba(232, 199, 122, .8); box-shadow: 0 0 0 3px rgba(232, 199, 122, .22); } }
+.policy .seg button { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 6px 5px; border-radius: 12px; line-height: 1.2; }
+.policy .seg button small { font-size: 10px; font-weight: 500; color: var(--faint); white-space: nowrap; }
+.policy .seg button.on small { color: rgba(243, 230, 196, .75); }
+.policy .seg { border-radius: 14px; }
+.policy { cursor: default; }
+.goal { display: flex; gap: 9px; align-items: center; margin-top: 12px; padding: 9px 12px; border-radius: 12px; background: rgba(232, 199, 122, .08); border: 1px solid rgba(232, 199, 122, .25); font-size: 13px; color: var(--dim); cursor: help; }
+.goal .ic { width: 16px; height: 16px; color: var(--gold); flex-shrink: 0; }
+.goal b { color: var(--text); font-weight: 600; white-space: nowrap; }
+.rules li { cursor: help; align-items: center; }
+.rules li .ic { margin-top: 0; }
+.trade-key { margin-right: auto; cursor: help; }
 
 /* the island's sky follows the air */
-.island { background: radial-gradient(ellipse at 35% 45%, var(--sky-a, #1d3a48) 0%, var(--sky-b, #0d1b23) 60%, #071016 100%); }
+.island-stage { background: radial-gradient(ellipse at 35% 45%, var(--sky-a, #1d3a48) 0%, var(--sky-b, #0d1b23) 60%, #071016 100%); }
 
 /* End Year stays reachable inside the island view */
 body.island-open .hud-br { z-index: 30; opacity: 1 !important; pointer-events: auto !important; transform: none !important; right: 452px !important; bottom: 26px; }
 @media (max-width: 1000px) { body.island-open .hud-br { right: 18px !important; bottom: 18px; } }
+
+/* the close-up is a map too: drag to pan, wheel to zoom, click a neighbour for its card.
+   The dock, the drawers and the cards stay with you, over it. */
+#iso { cursor: grab; touch-action: none; }
+#iso.grabbing { cursor: grabbing; }
+#iso.pointer { cursor: pointer; }
+body.island-open .dock { z-index: 30; }
+body.island-open .drawer { z-index: 31; }
+body.island-open .card { z-index: 32; }
+body.island-flying .card { opacity: 0; }
+@media (max-width: 1000px) {
+  body.island-open .dock { bottom: auto; top: calc(46vh - 70px); }
+  body.island-open .isle-chips { top: 118px; }
+}

@@ -96,46 +96,100 @@ export const DISASTERS = [
   { id: 'spill',    name: 'Toxic spill',                     env: 'water' },
 ];
 
-// 4 categories × 3 options. Every option can be built, in any order.
+// 7 categories × 3 options. Every option can be built, in any order (some need another first).
+// What an upgrade can do, every year once built:
+//   air / land / water: that much cleaner          clean: clean energy
+//   airCut: burning fuel dirties the air this share less       mineCut: mining dirties the land this share less
+//   waterCut: mines and oil wells dirty the water this share less    litterCut: this share less litter
+//   runoffCut: this share less dirty land washing into the water     farmOk: heavy farming no longer wears the soil
+//   seaGuard: dirty water from other islands no longer drifts to your coast
 export const UPGRADES = [
   { id: 'solar', cat: 'Energy', name: 'Solar + wind farms', cost: 1500, copper: 15, clean: 25,
+    fx: [['energy', '+25']],
     desc: '+25 clean energy. Cheap, but small output.' },
   { id: 'hydro', cat: 'Energy', name: 'Hydroelectric dam', cost: 3000, copper: 25, clean: 60,
+    fx: [['energy', '+60']],
     desc: '+60 clean energy.', req: 'Water quality 40+', ok: c => c.env.water >= 40 },
   { id: 'nuclear', cat: 'Energy', name: 'Nuclear plant', cost: 7000, copper: 40, clean: 160,
+    fx: [['energy', '+160']],
     desc: '+160 clean energy. Huge output.', req: '1.2M people + University',
     ok: c => c.pop >= 1200 && c.upgrades.includes('university') },
 
   { id: 'schools', cat: 'Education', name: 'Public schools', cost: 1200, copper: 0, prod: 0.08,
+    fx: [['people', '+8% work'], ['land', '−60% litter']],
     desc: '+8% worker productivity. Taught people stop littering (−60% litter). Coal countries can retrain workers.' },
   { id: 'colleges', cat: 'Education', name: 'Technical colleges', cost: 2500, copper: 10, output: 0.15,
+    fx: [['factory', '+15% output'], ['land', '−20% litter']],
     desc: '+15% mining and farming output. −20% litter.' },
   { id: 'university', cat: 'Education', name: 'University', cost: 4500, copper: 20, prod: 0.08,
+    fx: [['people', '+8% work'], ['energy', 'Nuclear'], ['land', '−20% litter']],
     desc: '+8% productivity. Unlocks nuclear power. −20% litter: no one litters any more.' },
 
   { id: 'clinics', cat: 'Health', name: 'Clinics', cost: 1200, copper: 0, growth: 0.005,
+    fx: [['people', '+0.5% growth']],
     desc: 'Population grows faster (+0.5%/yr).' },
   { id: 'hospitals', cat: 'Health', name: 'Hospitals', cost: 2500, copper: 10, prod: 0.08,
+    fx: [['people', '+8% work']],
     desc: 'Healthier, stronger workers (+8% productivity).' },
   { id: 'cleanwater', cat: 'Health', name: 'Clean water program', cost: 3500, copper: 15, water: 3,
+    fx: [['water', '+3']],
     desc: 'Water quality +3 every year.' },
 
   { id: 'roads', cat: 'Infrastructure', name: 'Roads & ports', cost: 1500, copper: 15, tax: 0.1,
+    fx: [['gold', '+10% tax'], ['gold', '−10% costs']],
     desc: '+10% taxes, −10% running costs.' },
   { id: 'watertreat', cat: 'Infrastructure', name: 'Water treatment', cost: 2500, copper: 15, water: 3,
+    fx: [['water', '+3']],
     desc: 'Water quality +3 every year.' },
   { id: 'transit', cat: 'Infrastructure', name: 'Public transport & filters', cost: 3000, copper: 20, air: 3,
+    fx: [['air', '+3']],
     desc: 'Air quality +3 every year.' },
+
+  { id: 'forests', cat: 'Clean air', name: 'Reforestation', cost: 1000, copper: 0, air: 2, land: 1,
+    fx: [['air', '+2'], ['land', '+1']],
+    desc: 'Plant new forests: air +2 and land +1 every year. Your island grows more trees.' },
+  { id: 'scrubbers', cat: 'Clean air', name: 'Smokestack scrubbers', cost: 2400, copper: 15, airCut: 0.35,
+    fx: [['air', '−35% smoke']],
+    desc: 'Burning coal, oil and gas dirties the air 35% less. The smoke turns pale.' },
+  { id: 'evs', cat: 'Clean air', name: 'Electric vehicles', cost: 4500, copper: 30, air: 4,
+    fx: [['air', '+4']],
+    desc: 'Air +4 every year: cars and buses run on clean power.', req: 'Solar + wind farms', ok: c => c.upgrades.includes('solar') },
+
+  { id: 'recycling', cat: 'Clean land', name: 'Recycling centres', cost: 1200, copper: 5, land: 1, litterCut: 0.4,
+    fx: [['land', '+1'], ['land', '−40% litter']],
+    desc: '−40% litter, and land +1 every year: rubbish is sorted and reused.' },
+  { id: 'reclaim', cat: 'Clean land', name: 'Mine reclamation', cost: 2800, copper: 10, land: 1, mineCut: 0.5,
+    fx: [['land', '+1'], ['land', '−50% mine dirt']],
+    desc: 'Mining dirties the land 50% less, and worked-out pits are replanted. Land +1 every year.' },
+  { id: 'regen', cat: 'Clean land', name: 'Regenerative farming', cost: 3600, copper: 10, land: 3, runoffCut: 0.3, farmOk: true,
+    fx: [['land', '+3'], ['water', '−30% runoff'], ['agri', 'No soil wear']],
+    desc: 'Land +3 every year. Heavy farming no longer wears out the soil, and 30% less runoff.', req: 'Technical colleges', ok: c => c.upgrades.includes('colleges') },
+
+  { id: 'wetlands', cat: 'Clean water', name: 'Wetlands & mangroves', cost: 1500, copper: 0, water: 2, runoffCut: 0.5,
+    fx: [['water', '+2'], ['water', '−50% runoff']],
+    desc: 'Water +2 every year, and reeds along your coast catch half the runoff from the land.' },
+  { id: 'wastewater', cat: 'Clean water', name: 'Industrial wastewater filters', cost: 2600, copper: 15, waterCut: 0.5,
+    fx: [['water', '−50% mine dirt']],
+    desc: 'Mines and oil wells dirty the water 50% less.' },
+  { id: 'oceanclean', cat: 'Clean water', name: 'Ocean cleanup fleet', cost: 5000, copper: 25, water: 4, seaGuard: true,
+    fx: [['water', '+4'], ['shield', 'Blocks dirty sea']],
+    desc: 'Water +4 every year. Boats sweep your sea clean, and dirty water from other islands no longer drifts to your coast.', req: 'Roads & ports', ok: c => c.upgrades.includes('roads') },
 ];
+/** The services people feel in their daily lives (each lifts living conditions). */
+export const SERVICE_CATS = ['Education', 'Health', 'Infrastructure'];
 export const UPGRADE = Object.fromEntries(UPGRADES.map(u => [u.id, u]));
 
 export const POLICIES = {
   tax:    { name: 'Tax rate', options: { low: 'Low', normal: 'Normal', high: 'High' },
-            help: 'Low: −25% taxes, faster growth. High: +30% taxes, slower growth, more poverty.' },
+            help: 'Low: −25% taxes, faster growth. High: +30% taxes, slower growth, more poverty.',
+            fx: { low: '−25% tax · +growth', high: '+30% tax · −growth' } },
   work:   { name: 'Work hours', options: { relaxed: 'Relaxed', normal: 'Normal', overtime: 'Overtime' },
-            help: 'Relaxed: −10% output, better living. Overtime: +15% output, worse living.' },
+            help: 'Relaxed: −10% output, better living. Overtime: +15% output, worse living.',
+            fx: { relaxed: '−10% output · +living', overtime: '+15% output · −living' } },
   env:    { name: 'Environmental laws', options: { lax: 'Lax', standard: 'Standard', strict: 'Strict' },
-            help: 'Lax: +10% output, +40% pollution. Strict: −10% output, −40% pollution.' },
+            help: 'Lax: +10% output, +40% pollution. Strict: −10% output, −40% pollution.',
+            fx: { lax: '+10% output · +40% dirt', strict: '−10% output · −40% dirt' } },
   family: { name: 'Family policy', options: { encourage: 'Encourage', neutral: 'Neutral', limit: 'Limit' },
-            help: 'Encourage: +1% population growth/yr. Limit: −1%.' },
+            help: 'Encourage: +1% population growth/yr. Limit: −1%.',
+            fx: { encourage: '+1% people a year', limit: '−1% people a year' } },
 };

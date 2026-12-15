@@ -4,13 +4,13 @@ import { RES, RULES as R, UPGRADE } from '../shared/rules.js';
 
 export const BOT_PROFILES = [
   { name: 'Queen Ysolde', style: 'steward',  give: 0.22, margin: 0.92, ally: 0.8,
-    build: ['solar', 'clinics', 'schools', 'watertreat', 'hydro', 'transit', 'hospitals', 'cleanwater', 'colleges', 'roads', 'university', 'nuclear'] },
+    build: ['solar', 'clinics', 'schools', 'watertreat', 'hydro', 'transit', 'forests', 'hospitals', 'wetlands', 'cleanwater', 'colleges', 'recycling', 'roads', 'scrubbers', 'university', 'evs', 'regen', 'reclaim', 'wastewater', 'oceanclean', 'nuclear'] },
   { name: 'Lord Brannoc', style: 'hoarder',  give: 0.02, margin: 1.15, ally: 0.5,
-    build: ['roads', 'schools', 'colleges', 'clinics', 'solar', 'hospitals', 'university', 'hydro', 'watertreat', 'transit', 'cleanwater', 'nuclear'] },
+    build: ['roads', 'schools', 'colleges', 'clinics', 'solar', 'hospitals', 'university', 'hydro', 'scrubbers', 'watertreat', 'transit', 'reclaim', 'cleanwater', 'nuclear', 'recycling', 'forests', 'wastewater', 'wetlands', 'regen', 'evs', 'oceanclean'] },
   { name: 'Chancellor Mira', style: 'merchant', give: 0.1, margin: 1.05, ally: 0.65,
-    build: ['roads', 'solar', 'schools', 'clinics', 'colleges', 'hydro', 'hospitals', 'watertreat', 'transit', 'university', 'cleanwater', 'nuclear'] },
+    build: ['roads', 'solar', 'schools', 'clinics', 'colleges', 'hydro', 'hospitals', 'watertreat', 'wastewater', 'transit', 'university', 'scrubbers', 'cleanwater', 'nuclear', 'reclaim', 'recycling', 'forests', 'wetlands', 'oceanclean', 'regen', 'evs'] },
   { name: 'Old Tavish', style: 'builder',  give: 0.12, margin: 1.0, ally: 0.7,
-    build: ['schools', 'solar', 'clinics', 'hydro', 'watertreat', 'hospitals', 'transit', 'colleges', 'roads', 'cleanwater', 'university', 'nuclear'] },
+    build: ['schools', 'solar', 'clinics', 'hydro', 'watertreat', 'hospitals', 'forests', 'transit', 'recycling', 'colleges', 'wetlands', 'roads', 'cleanwater', 'regen', 'university', 'scrubbers', 'evs', 'oceanclean', 'reclaim', 'wastewater', 'nuclear'] },
 ];
 
 const RESERVE = 900;                       // gold a bot never spends below
