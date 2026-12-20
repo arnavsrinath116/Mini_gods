@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node server/index.js",
     "test": "node test/play-test.js",
-    "sim": "node sim/simulate.js"
+    "sim": "node sim/simulate.js",
+    "build:solo": "node tools/build-solo.mjs",
+    "deploy:solo": "sh tools/deploy-solo.sh"
   },
   "dependencies": {
     "express": "^4.22.3",

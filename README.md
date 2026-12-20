@@ -5,6 +5,15 @@ Each player leads one island country. Trade, form secret alliances, build clean
 energy and services, and keep Global Warming and Climate Change on target for the
 last 3 years, or everyone loses. The full design is in [plan.md](plan.md).
 
+## Play it now (single player)
+
+**https://arnavsrinath116.github.io/Mini_gods/**
+
+The single-player edition runs entirely in your browser: you against four computer
+rulers, with nothing to install and no server. Your game is saved in the browser, so
+you can close the tab and come back to it. It's built from the same code as the
+multiplayer game (`npm run build:solo`) and published with `npm run deploy:solo`.
+
 ## Run it (one laptop is the server)
 
 You need Node.js 18 or newer. In this folder:
