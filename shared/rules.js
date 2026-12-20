@@ -199,3 +199,42 @@ export const POLICIES = {
             help: 'Encourage: +1% population growth/yr. Limit: −1%.',
             fx: { encourage: '+1% people a year', limit: '−1% people a year' } },
 };
+
+// ---- The Global Summit: every 5 years the nations vote on new rules for everyone ----
+// Three motions are drawn each summit from those not yet passed. A motion passes with more
+// Yes than No votes among the nations that vote, and applies to every nation from the next year.
+// planet: +1 helps cool the planet, −1 hurts it (the computer rulers use this to decide).
+export const SUMMIT = { every: 5, motions: 3 };
+export const MOTIONS = [
+  { id: 'carbontax', name: 'Carbon Tax Treaty', planet: 1,
+    fx: [['gold', 'Fee 25 → 40']],
+    desc: 'The carbon fee rises from 25 to 40 gold for every ton of CO₂ over the free allowance.' },
+  { id: 'tightcap', name: 'Tighter Carbon Cap', planet: 1,
+    fx: [['factory', 'Allowance −15']],
+    desc: 'Every nation’s free carbon allowance is cut by 15 tons a year (never below 5).' },
+  { id: 'greentech', name: 'Green Tech Sharing', planet: 1,
+    fx: [['energy', 'Energy builds −30%']],
+    desc: 'Nations share their designs: solar farms, dams and nuclear plants cost 30% less gold.' },
+  { id: 'levy', name: 'Climate Levy', planet: 1,
+    fx: [['fund', '150 gold a year each']],
+    desc: 'Every nation pays 150 gold a year into the Crisis Fund. It counts as that nation’s gift.' },
+  { id: 'relief', name: 'Disaster Relief Pact', planet: 0,
+    fx: [['alert', 'Disasters −40%'], ['gold', '60 gold a year']],
+    desc: 'Fixing a disaster costs 40% less gold, but every nation pays 60 gold a year into the relief pool.' },
+  { id: 'education', name: 'Schools and Clinics for All', planet: 0,
+    fx: [['cap', 'Education −40%'], ['cross', 'Health −40%']],
+    desc: 'Education and Health buildings cost 40% less gold.' },
+  { id: 'industry', name: 'Industry First', planet: -1,
+    fx: [['factory', '+10% output'], ['air', '+25% pollution']],
+    desc: 'Red tape is cut: every nation produces 10% more, but all industry pollutes 25% more.' },
+  { id: 'workweek', name: 'Shorter Work Week', planet: 0,
+    fx: [['heart', '+3 living'], ['factory', '−8% output']],
+    desc: 'Living conditions +3 in every nation, but every nation produces 8% less.' },
+  { id: 'mining', name: 'Mining Moratorium', planet: 1,
+    fx: [['coal', '−20% mining'], ['land', '−50% mine damage']],
+    desc: 'Coal, oil & gas and copper output falls 20% everywhere, and mines do half as much damage to land and water.' },
+  { id: 'openbooks', name: 'Open Books', planet: 1,
+    fx: [['eye', 'Gifts are public']],
+    desc: 'From now on, everyone can see how much each nation has given to the Crisis Fund.' },
+];
+export const MOTION = Object.fromEntries(MOTIONS.map(m => [m.id, m]));

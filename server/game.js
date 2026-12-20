@@ -1,7 +1,7 @@
 // The game engine. Holds the full secret state of one game and hands each player
 // only what they are allowed to see (viewFor).
 import { generateMap, mulberry32, hashSeed } from '../shared/mapgen.js';
-import { RES, RES_NAMES, RULES as R, SEVERITY, DISASTERS, UPGRADES, UPGRADE, SERVICE_CATS, POLICIES } from '../shared/rules.js';
+import { RES, RES_NAMES, RULES as R, SEVERITY, DISASTERS, UPGRADES, UPGRADE, SERVICE_CATS, POLICIES, SUMMIT, MOTIONS, MOTION } from '../shared/rules.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const between = (rng, [a, b]) => a + rng() * (b - a);
@@ -75,6 +75,9 @@ export class Game {
     this.alliances = new Set();
     this.chats = { public: [] };
     this.news = [];            // { year, text, to: countryId | null (public), kind }
+    this.laws = [];            // motions passed at a Global Summit: they apply to every nation
+    this.summit = null;        // the summit open this year: { year, motions, votes: { countryId: { motionId: 'yes'|'no' } } }
+    this.summits = [];         // past summits: { year, results: [{ id, yes, no, abstain, passed }] }. Only totals: the ballot is secret.
     this.nextId = 1;
     this.over = false;
     this.result = null;
@@ -102,7 +105,22 @@ export class Game {
   allied(a, b) { return this.alliances.has(pairKey(a, b)); }
   alliesOf(id) { return this.countries.filter(c => c.id !== id && this.allied(c.id, id)).map(c => c.id); }
   has(c, r) { return r === 'upgrades' ? false : c.upgrades.includes(r); }
-  allowance() { return Math.max(R.allowanceEnd, R.allowanceStart - (this.year - 1) * R.allowanceStep * this.settings.speed); }
+  allowance() {
+    const base = Math.max(R.allowanceEnd, R.allowanceStart - (this.year - 1) * R.allowanceStep * this.settings.speed);
+    return this.law('tightcap') ? Math.max(5, base - 15) : base;
+  }
+  /** Has this Global Summit motion passed? */
+  law(id) { return (this.laws || []).includes(id); }
+  carbonFee() { return this.law('carbontax') ? 40 : R.carbonFee; }
+  /** What an upgrade costs in gold now, after any summit discounts. */
+  costOf(u) {
+    let k = 1;
+    if (this.law('greentech') && u.cat === 'Energy') k *= 0.7;
+    if (this.law('education') && (u.cat === 'Education' || u.cat === 'Health')) k *= 0.6;
+    return Math.round(u.cost * k);
+  }
+  isSummitYear(y) { return y % SUMMIT.every === 0 && y < this.settings.years; }
+  nextSummit() { for (let y = this.year + 1; y < this.settings.years; y++) if (this.isSummitYear(y)) return y; return null; }
   quality(c) { return R.qualityTiers[Math.max(0, c.qTier - (c.cutCorners ? 1 : 0))]; }
   rating(c) { return c.delivered.amount > 0 ? c.delivered.qsum / c.delivered.amount : null; }
 
@@ -132,7 +150,7 @@ export class Game {
   living(c) {
     const env = (c.env.air + c.env.land + c.env.water) / 3;
     const services = c.upgrades.filter(u => SERVICE_CATS.includes(UPGRADE[u].cat)).length * 4;
-    const work = { relaxed: 3, normal: 0, overtime: -4 }[c.policies.work];
+    const work = { relaxed: 3, normal: 0, overtime: -4 }[c.policies.work] + (this.law('workweek') ? 3 : 0);
     return clamp(0.75 * env + services + work - c.shortfall * R.hungerLiving, 0, 100);
   }
   productivity(c) {
@@ -160,7 +178,8 @@ export class Game {
     const d = c.disaster;
     const collapse = d && d.collapse ? (d.collapse === 1 ? 0.5 : 0) : 1;
     const disasterHit = d && !d.collapse ? 0.9 : 1;
-    const out = (c.upgrades.includes('colleges') ? 1.15 : 1) * { lax: 1.1, standard: 1, strict: 0.9 }[c.policies.env];
+    const out = (c.upgrades.includes('colleges') ? 1.15 : 1) * { lax: 1.1, standard: 1, strict: 0.9 }[c.policies.env]
+      * (this.law('industry') ? 1.1 : 1) * (this.law('workweek') ? 0.92 : 1);
     const base = (1 - this.climate / 200) * c.energyRatio * collapse * disasterHit * out;
     const p = {};
     for (const r of RES) {
@@ -168,6 +187,7 @@ export class Game {
       // Farms need less energy than mines: an energy shortage only hurts them half as much
       if (r === 'agri') amt *= c.weather * (d && d.type === 'drought' ? 0.7 : 1) * (0.5 + 0.5 * c.energyRatio) / c.energyRatio;
       if (r === c.spec && c.cutCorners) amt *= R.cutCornersOutput;
+      if (r !== 'agri' && this.law('mining')) amt *= 0.8;
       if (r !== 'agri') amt = Math.min(amt, c.reserves[r]);
       p[r] = Math.max(0, amt);
     }
@@ -192,7 +212,7 @@ export class Game {
     const fn = this['do_' + a.type];
     if (!fn) return { error: 'Unknown action.' };
     // a finished year is locked in: only talking is still allowed (computer rulers still answer offers)
-    if (c.ready && !c.bot && !['chat', 'ready'].includes(a.type)) return { error: 'Your year is locked in. Wait for the next one.' };
+    if (c.ready && !c.bot && !['chat', 'ready', 'vote'].includes(a.type)) return { error: 'Your year is locked in. Wait for the next one.' };
     try { const res = fn.call(this, c, a) || { ok: true }; this.refill(); return res; }
     catch (e) { console.error(e); return { error: 'Something went wrong.' }; }
   }
@@ -223,12 +243,13 @@ export class Game {
     if (!u) return { error: 'Unknown upgrade.' };
     if (c.upgrades.includes(id)) return { error: 'Already built.' };
     if (u.ok && !u.ok(c)) return { error: `Requires: ${u.req}.` };
-    if (c.gold < u.cost) return { error: `Not enough gold (need ${u.cost}).` };
+    const cost = this.costOf(u);
+    if (c.gold < cost) return { error: `Not enough gold (need ${cost}).` };
     const mat = u.mat || {};
     for (const r in mat) if (c.stock[r] < mat[r]) return { error: `Not enough ${RES_NAMES[r]} (need ${mat[r]}).` };
-    c.gold -= u.cost;
+    c.gold -= cost;
     for (const r in mat) c.stock[r] -= mat[r];
-    c.upgrades.push(id); c.buildCost += u.cost;
+    c.upgrades.push(id); c.buildCost += cost;
     this.addNews(c.id, `Built ${u.name}.`, 'good');
   }
   do_contribute(c, { bundle }) {
@@ -390,7 +411,7 @@ export class Game {
   }
 
   // ---------- disasters ----------
-  disasterLeft(d) { return Math.max(0, Math.ceil(d.cost * (d.collapse ? R.lateFixMult : 1) - d.paid)); }
+  disasterLeft(d) { return Math.max(0, Math.ceil(d.cost * (d.collapse ? R.lateFixMult : 1) * (this.law('relief') ? 0.6 : 1) - d.paid)); }
   checkDisasterFixed(c) {
     if (c.disaster && this.disasterLeft(c.disaster) <= 0) {
       this.addNews(null, `${c.name} has recovered from its ${c.disaster.name.toLowerCase()}.`, 'good');
@@ -445,7 +466,7 @@ export class Game {
         const use = Math.min(c.stock[f], want);
         c.stock[f] -= use; energy += use * R.fuel[f].energy; co2 += use * R.fuel[f].co2;
       }
-      const pollMult = { lax: 1.4, standard: 1, strict: 0.6 }[c.policies.env] * (c.cutCorners ? R.cutCornersPollution : 1);
+      const pollMult = { lax: 1.4, standard: 1, strict: 0.6 }[c.policies.env] * (c.cutCorners ? R.cutCornersPollution : 1) * (this.law('industry') ? 1.25 : 1);
       c.energyRatio = clamp(energy / Math.max(1, need), 0.3, 1);
       c.lastCo2 = co2; co2Total += co2;
 
@@ -460,10 +481,16 @@ export class Game {
       let treasury = 0;
       // no hoarding upkeep on the solo player's endless gold
       if (c.gold > R.treasuryAbove && !c.unlimited) { treasury = (c.gold - R.treasuryAbove) * R.treasuryRate; c.gold -= treasury; }
+      // summit levies: paid from what a nation has, never into debt
+      const levy = this.law('levy') ? Math.min(150, Math.max(0, Math.floor(c.gold))) : 0;
+      c.gold -= levy; c.contributed += levy; this.contribYear += levy;
+      const relief = this.law('relief') ? Math.min(60, Math.max(0, Math.floor(c.gold))) : 0;
+      c.gold -= relief;
       c.lastReport = {
         produced: Object.fromEntries(RES.map(r => [r, Math.round(p[r])])), foodNeed: Math.round(foodNeed), shortfall: r1(c.shortfall),
         energyNeed: Math.round(need), cleanEnergy: this.cleanEnergy(c), energyRatio: r1(c.energyRatio), co2: Math.round(co2),
         taxes: Math.round(taxes), tourism: Math.round(tourism), mined: Math.round(mined), running: Math.round(running), treasury: Math.round(treasury),
+        levy, relief,
       };
       c.gdp = this.gdpOf(c, p);
 
@@ -472,7 +499,7 @@ export class Game {
       const has = id => c.upgrades.includes(id);
       const f = this.envFactors(c, seaAvg);
       c.lastReport.env = f;
-      const up = k => this.upSum(c, k), cut = k => Math.max(0, 1 - up(k));
+      const up = k => this.upSum(c, k), cut = k => Math.max(0, 1 - up(k)) * (k !== 'airCut' && this.law('mining') ? 0.5 : 1);
       c.env.air += 2 + up('air') - co2 * 0.1 * pollMult * cut('airCut') - cd;
       c.env.land += R.envHeal + up('land') - (p.coal * 0.04 + p.copper * 0.04) * pollMult * cut('mineCut') - (c.landUse.agri > 60 && !up('farmOk') ? 1 : 0) - cd
         - f.litterLand - f.fallout;
@@ -497,7 +524,7 @@ export class Game {
     let pool = 0;
     for (const c of alive) {
       const over = Math.max(0, c.lastCo2 - allowance);
-      const fee = Math.round(over * R.carbonFee);
+      const fee = Math.round(over * this.carbonFee());
       if (fee > 0) { c.gold -= fee; c.feesPaid += fee; pool += fee; }
       c.lastReport.fee = fee;
     }
@@ -536,6 +563,9 @@ export class Game {
       if (c.gold < 0) this.eliminate(c, 'ran out of gold');
     }
 
+    // 9b. The Global Summit closes: the votes are counted and passed motions apply from next year
+    if (this.summit && this.summit.year === this.year) this.closeSummit();
+
     // 10. Next year or game over
     const ended = this.year;
     if (this.year >= this.settings.years || !this.alive().length) return this.endGame();
@@ -545,7 +575,7 @@ export class Game {
     this.addNews(null, `📅 Year ${this.year}. Warming ${this.warming} (${dW >= 0 ? '+' : ''}${r1(dW * speed)}), Climate ${this.climate}.${onTarget ? ' On target!' : ''}${this.warming >= R.emergencyAt ? ' 🚨 Emergency: gifts count double.' : ''}`, 'year');
     for (const c of this.alive()) {
       const rep = c.lastReport;
-      const net = rep.taxes + (rep.tourism || 0) + (rep.mined || 0) + (rep.dividend || 0) - rep.running - (rep.treasury || 0) - (rep.fee || 0);
+      const net = rep.taxes + (rep.tourism || 0) + (rep.mined || 0) + (rep.dividend || 0) - rep.running - (rep.treasury || 0) - (rep.fee || 0) - (rep.levy || 0) - (rep.relief || 0);
       this.addNews(c.id, `Year ${ended}: ${net >= 0 ? '+' : '−'}${Math.abs(net).toLocaleString('en-US')} gold. Details in your Nation.`, 'report');
       if (rep.shortfall > 0.05) this.addNews(c.id, `🍞 Hunger: ${Math.round(rep.shortfall * 100)}% of your food was missing.`, 'bad');
       if (rep.energyRatio < 0.99) this.addNews(c.id, `⚡ Energy shortage: only ${Math.round(rep.energyRatio * 100)}% met, so output drops.`, 'bad');
@@ -553,6 +583,43 @@ export class Game {
       if (c.weather >= 1.2) this.addNews(c.id, `☀️ Great weather: farms at ${Math.round(c.weather * 100)}% this year.`, 'info');
     }
     this.spawnDisasters();
+    if (this.isSummitYear(this.year)) this.openSummit();
+  }
+
+  // ---------- the Global Summit ----------
+  openSummit() {
+    const open = shuffle(this.rng, MOTIONS.filter(m => !this.law(m.id)).map(m => m.id)).slice(0, SUMMIT.motions);
+    if (!open.length) return;
+    this.summit = { year: this.year, motions: open, votes: {} };
+    this.addNews(null, `🏛️ The Global Summit meets. Vote on: ${open.map(id => MOTION[id].name).join(', ')}. What passes applies to every nation from next year.`, 'summit');
+  }
+  /** A secret ballot: one Yes or No for every motion, cast once. */
+  do_vote(c, { ballot }) {
+    const s = this.summit;
+    if (!s || s.year !== this.year) return { error: 'There is no summit this year.' };
+    if (s.votes[c.id]) return { error: 'You have already cast your ballot.' };
+    const b = {};
+    for (const id of s.motions) {
+      const v = ballot?.[id];
+      if (v !== 'yes' && v !== 'no') return { error: 'Vote Yes or No on every motion.' };
+      b[id] = v;
+    }
+    if (Object.keys(ballot).some(id => !s.motions.includes(id))) return { error: 'That motion is not on the table.' };
+    s.votes[c.id] = b;
+  }
+  closeSummit() {
+    const s = this.summit, voters = this.alive();
+    const results = s.motions.map(id => {
+      // count, then forget: no record is kept of how any nation voted
+      const cast = voters.map(c => s.votes[c.id]?.[id]).filter(Boolean);
+      const yes = cast.filter(v => v === 'yes').length, no = cast.length - yes;
+      const passed = yes > no;
+      if (passed) this.laws.push(id);
+      return { id, yes, no, abstain: voters.length - cast.length, passed };
+    });
+    this.summits.push({ year: s.year, results });
+    this.summit = null;
+    this.addNews(null, `🏛️ Summit results: ${results.map(r => `${MOTION[r.id].name} ${r.passed ? 'passed' : 'failed'} (${r.yes}–${r.no})`).join('. ')}.`, 'summit');
   }
 
   eliminate(c, cause) {
@@ -587,8 +654,11 @@ export class Game {
     const g = Object.create(Game.prototype);
     Object.assign(g, data);
     g.alliances = new Set(data.alliances);
+    g.laws ||= []; g.summits ||= []; g.summit ??= null;   // games saved before the summit existed
     g.map = generateMap({ seed: g.seed, players: g.N });
     g.rng = mulberry32(hashSeed(`${g.seed}|resume|${g.year}|${g.nextId}`));
+    // such a game sitting in a summit year missed its vote: hold it now
+    if (!g.over && !g.summit && g.isSummitYear(g.year) && !g.summits.some(x => x.year === g.year)) g.openSummit();
     return g;
   }
 
@@ -603,6 +673,7 @@ export class Game {
       spec: c.spec, quality: this.quality(c).name,
       disaster: c.disaster ? { type: c.disaster.type, name: c.disaster.name, severity: c.disaster.severity, left: this.disasterLeft(c.disaster), deadline: c.disaster.deadline, collapse: c.disaster.collapse } : null,
       ready: c.ready,
+      gifts: this.law('openbooks') ? Math.round(c.contributed) : null,
     });
     const full = c => ({
       ...pub(c), spec: c.spec, unlimited: !!c.unlimited, gold: Math.floor(c.gold), stock: Object.fromEntries(RES.map(r => [r, Math.floor(c.stock[r])])),
@@ -632,7 +703,7 @@ export class Game {
         },
         envFactors: this.envFactors(me),
         lastReport: me.lastReport, trend: me.trend || [],
-        buildable: UPGRADES.map(u => ({ id: u.id, ok: !u.ok || u.ok(me) })),
+        buildable: UPGRADES.map(u => ({ id: u.id, ok: !u.ok || u.ok(me), cost: this.costOf(u) })),
       };
     }
     const visibleChannels = ['public', ...(me ? allies.map(a => pairKey(me.id, a)) : [])];
@@ -642,7 +713,14 @@ export class Game {
       seed: this.seed, players: this.N, year: this.year, years: this.settings.years, hold: this.settings.hold,
       deadline: this.over ? null : this.deadline, now: Date.now(),
       warming: this.warming, climate: this.climate, holdStreak: this.holdStreak,
-      emergency: this.warming >= R.emergencyAt, allowance: this.allowance(),
+      emergency: this.warming >= R.emergencyAt, allowance: this.allowance(), carbonFee: this.carbonFee(),
+      laws: this.laws, summits: this.summits, nextSummit: this.over ? null : this.nextSummit(),
+      summit: this.summit && !this.over ? {
+        year: this.summit.year, motions: this.summit.motions,
+        myBallot: me ? this.summit.votes[me.id] || null : null,
+        voted: Object.keys(this.summit.votes).filter(id => this.countries[id]?.alive).length,
+        voters: this.alive().length,
+      } : null,
       targets: { warming: R.winWarming, climate: R.winClimate, emergencyAt: R.emergencyAt },
       history: this.history,
       me: mine, myId: me ? me.id : null, allies,

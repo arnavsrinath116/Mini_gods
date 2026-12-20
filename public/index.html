@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mini Gods</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -23,6 +24,7 @@
 <div class="veil" aria-hidden="true"></div>
 
 <!-- ============ HOME ============ -->
+<button class="iconbtn glass sound-btn sound-float" title="Sound"></button>
 <section id="home" class="screen front hidden">
   <div class="hero">
     <h1 class="logo">Mini Gods</h1>
@@ -63,12 +65,12 @@
     <div id="treasury" class="glass hud-tl"></div>
     <div id="sky" class="glass hud-top"></div>
     <div class="hud-tr">
+      <button class="iconbtn glass sound-btn" title="Sound"></button>
       <button id="helpBtn" class="iconbtn glass" title="Replay the tutorial"></button>
       <button id="menuBtn" class="iconbtn glass" title="Menu"></button>
       <div id="menu" class="menu glass hidden"></div>
     </div>
     <nav id="dock" class="dock glass" aria-label="Main"></nav>
-    <div id="endTurn" class="hud-br"></div>
   </div>
 
   <div id="card" class="card glass hidden"></div>
@@ -109,11 +111,12 @@
     <div class="island-stage">
       <canvas id="iso"></canvas>
       <div class="island-head">
-        <button class="btn ghost sm back" data-act="close-island" id="islandBack"></button>
-        <div class="isle-title"><h1 id="isleName"></h1><div id="isleSub" class="dim"></div><div id="isleRes" class="isle-res"></div></div>
-        <div id="civ" class="civ"></div>
+        <button class="crumb" data-act="close-island" id="islandBack"></button>
+        <h1 id="isleName"></h1>
+        <div id="isleSub" class="isle-sub"></div>
+        <div id="isleStats" class="isle-stats"></div>
+        <div id="isleRes" class="isle-res"></div>
       </div>
-      <div id="isleChips" class="isle-chips"></div>
     </div>
     <aside class="island-panel glass">
       <nav class="seg" id="isleTabs">
@@ -139,6 +142,7 @@
 
   <div id="yearCard" class="year-card" aria-live="polite"></div>
   <div id="banner" class="banner hidden"></div>
+  <div id="summitScreen" class="summit-screen hidden" role="dialog" aria-label="Global Summit"></div>
   <div id="ending" class="ending hidden"></div>
   <div id="tour" class="tour"></div>
 </section>

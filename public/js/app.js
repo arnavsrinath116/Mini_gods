@@ -1,11 +1,12 @@
 // Mini Gods client. The world map is the whole screen; everything else appears on demand.
 import { generateMap } from '/shared/mapgen.js';
 import { paintMap, drawMap } from '/js/maprender.js';
-import { RES, RES_NAMES, RULES, UPGRADES, UPGRADE, POLICIES, SERVICE_CATS } from '/shared/rules.js';
+import { RES, RES_NAMES, RULES, UPGRADES, UPGRADE, POLICIES, SERVICE_CATS, MOTION } from '/shared/rules.js';
 import { icon } from '/js/icons.js';
 import { IslandView, WorldView, civProgress, townLook, ISLE_PANEL } from '/js/island.js';
 import { Tour } from '/js/tutorial.js';
 import { SkySwoop } from '/js/skyswoop.js';
+import { sound } from '/js/sound.js';
 
 // ---------- helpers ----------
 const $ = id => document.getElementById(id);
@@ -33,7 +34,10 @@ const session = () => { try { return JSON.parse(sessionStorage.getItem('mg.sessi
 const saveSession = s => sessionStorage.setItem('mg.session', JSON.stringify(s));
 const clearSession = () => sessionStorage.removeItem('mg.session');
 
-function toast(msg, kind = '') {
+const TOAST_SOUND = { err: 'alert', trade: 'trade', fund: 'coin', heart: 'coin', shield: 'ally', temple: 'build', disaster: 'disaster', scales: 'ally' };
+function toast(msg, kind = '', sfx = TOAST_SOUND[kind] || 'info') {
+  if (sfx) sound.play(sfx);
+  if (kind === 'disaster') kind = 'err';
   const t = document.createElement('div');
   t.className = 'toast ' + kind;
   t.innerHTML = icon(kind === 'err' ? 'alert' : kind || 'sun') + `<span>${esc(msg)}</span>`;
@@ -54,8 +58,27 @@ function goods(b, q = {}) {
   return parts.length ? `<span class="goods">${parts.join('')}</span>` : '<span class="faint">nothing</span>';
 }
 
+// ---------- sound ----------
+// a quiet tick for every button, and the speaker buttons (home and in game) turn everything on or off
+function paintSoundBtns() {
+  const on = sound.musicOn || sound.sfxOn;
+  for (const b of document.querySelectorAll('.sound-btn')) { b.innerHTML = icon(on ? 'sound' : 'mute'); b.title = on ? 'Sound on (click to mute)' : 'Sound off (click to turn on)'; b.classList.toggle('off', !on); }
+}
+document.addEventListener('click', e => {
+  const sb = e.target.closest('.sound-btn');
+  if (sb) {
+    const on = sound.musicOn || sound.sfxOn;
+    if (on) { if (sound.musicOn) sound.toggle('music'); if (sound.sfxOn) sound.toggle('sfx'); }
+    else { sound.toggle('music'); sound.toggle('sfx'); sound.play('info'); }
+    return paintSoundBtns();
+  }
+  if (e.target.closest('button, [role=button], .seg button')) sound.play('click');
+}, true);
+paintSoundBtns();
+
 // ---------- screens ----------
 function show(screen) {
+  sound.setScene(screen === 'game' ? (S.island ? 'island' : 'world') : screen);
   for (const id of ['home', 'lobby', 'game']) $(id).classList.toggle('hidden', id !== screen);
   document.body.classList.toggle('in-game', screen === 'game');
   if (screen !== 'game') document.body.classList.remove('idle');
@@ -113,7 +136,16 @@ function applyState(view) {
   if (first) setupGame();
   loading.hide();
   if (prev && prev.year !== view.year && !view.over) yearCard(prev);
+  // the music follows the planet: warming falling toward 20 and climate toward 25 brighten it
+  const mine = view.me;
+  sound.setMood({ health: clamp((52 - view.warming) / 32, 0, 1) * 0.6 + clamp((40 - view.climate) / 15, 0, 1) * 0.2 + clamp((mine?.living ?? 50) / 100, 0, 1) * 0.2,
+    danger: view.warming >= RULES.emergencyAt ? 1 : 0 });
   announceNews();
+  // the summit takes the whole screen: when it opens (until you vote), and once more for the results
+  if (view.summit && S.ballotYear !== view.summit.year) { S.ballotYear = view.summit.year; S.ballot = {}; }
+  const swoop = prev && prev.year !== view.year ? 2000 : 400;
+  if (view.summit && S.summitAuto !== view.summit.year && mine?.alive && !view.summit.myBallot && !view.over) { S.summitAuto = view.summit.year; setTimeout(() => openSummit('vote'), swoop); }
+  else if (prev && (view.summits?.length || 0) > (prev.summits?.length || 0) && !view.over) setTimeout(() => openSummit('reveal'), swoop);
   renderGame();
 }
 
@@ -234,14 +266,16 @@ function buildStatic() {
   }
   $('helpBtn').innerHTML = icon('help');
   $('menuBtn').innerHTML = icon('dots');
+  paintSoundBtns();
   $('drawerClose').innerHTML = icon('close');
-  $('islandBack').innerHTML = icon('back') + 'World';
+  $('islandBack').innerHTML = icon('back') + 'World map';
   $('chatSend').innerHTML = icon('send');
   document.querySelector('.drawer-body').insertAdjacentHTML('afterbegin', '<div class="locked-note hidden" id="lockedNote2"></div>');
   $('dock').innerHTML = [
-    ['nation', 'crown', 'Nation'], ['trade', 'trade', 'Trade', 'bTrade'], ['fund', 'fund', 'Crisis'],
+    ['nation', 'crown', 'Nation'], ['trade', 'trade', 'Trade', 'bTrade'], ['fund', 'fund', 'Crisis'], ['summit', 'scales', 'Summit', 'bSummit'],
     ['chat', 'chat', 'Chat', 'bChat'], ['chronicle', 'scroll', 'Chronicle', 'bNews'],
-  ].map(([k, ic, label, badge]) => `<button data-open="${k}" title="${label}">${icon(ic)}<span>${label}</span>${badge ? `<i class="badge" id="${badge}"></i>` : ''}</button>`).join('');
+  ].map(([k, ic, label, badge]) => `<button data-open="${k}" title="${label}">${icon(ic)}<span>${label}</span>${badge ? `<i class="badge" id="${badge}"></i>` : ''}</button>`).join('')
+    + '<span class="sep end-sep"></span><div id="endTurn" class="dock-end"></div>';
 
   // map input: the world map and the island close-up both pan, zoom, and show who is where
   const tipFor = (id, e) => {
@@ -288,6 +322,7 @@ function buildStatic() {
   addEventListener('keydown', e => {
     if (e.key !== 'Escape' || tour.active) return;
     if (!$('menu').classList.contains('hidden')) $('menu').classList.add('hidden');
+    else if (S.summitOpen) closeSummit();
     else if (S.drawer) closeDrawer();
     else if (S.card != null) closeCard();
     else if (S.island) closeIsland();
@@ -368,7 +403,7 @@ function paintSliders() { for (const r of RES) { const el = $(`lu-${r}`); el.sty
 // ---------- clicks ----------
 async function onClick(e) {
   const open = e.target.closest('[data-open]');
-  if (open) { const k = open.dataset.open; return k !== 'nation' ? toggleDrawer(k) : !S.island ? openIsland() : S.drawer ? closeDrawer() : closeIsland(); }
+  if (open) { const k = open.dataset.open; if (k === 'summit') return S.summitOpen ? closeSummit() : openSummit(); if (S.summitOpen) closeSummit(); return k !== 'nation' ? toggleDrawer(k) : !S.island ? openIsland() : S.drawer ? closeDrawer() : closeIsland(); }
   if (e.target.closest('#helpBtn')) return startTour();
   if (e.target.closest('#menuBtn')) return toggleMenu();
   if (e.target.closest('#readyBtn')) return endYear();
@@ -401,12 +436,17 @@ async function onClick(e) {
       break;
     }
     case 'pay': act('payDisaster', {}); break;
+    case 'vote': S.ballot = { ...S.ballot, [b.dataset.motion]: b.dataset.vote }; renderSummitScreen(); break;
+    case 'cast-ballot': { const r = await act('vote', { ballot: S.ballot }); if (r.ok) { sound.play('lock'); toast('Your secret ballot is cast.', 'scales', ''); } break; }
+    case 'close-summit': closeSummit(); break;
     case 'build': act('build', { id: b.dataset.upg }).then(r => r.ok && toast(`${UPGRADES.find(u => u.id === b.dataset.upg).name} built.`, 'temple')); break;
     case 'accept-trade': act('respondTrade', { id, accept: true }); break;
     case 'decline-trade': act('respondTrade', { id, accept: false }); break;
     case 'cancel-trade': act('cancelTrade', { id }); break;
     case 'retrain': act('retrain', { resource: b.dataset.res }); break;
     case 'menu-tour': $('menu').classList.add('hidden'); startTour(); break;
+    case 'menu-music': sound.toggle('music'); toggleMenu(); toggleMenu(); paintSoundBtns(); break;
+    case 'menu-sfx': sound.toggle('sfx'); toggleMenu(); toggleMenu(); paintSoundBtns(); break;
     case 'menu-force': $('menu').classList.add('hidden'); if (confirm('End the year for everyone now, even players who are not ready?')) act('forceEndYear'); break;
     case 'menu-results': $('menu').classList.add('hidden'); S.endClosed = false; renderEnding(); break;
     case 'menu-leave': case 'leave-game': if (a === 'leave-game' || confirm('Leave this game? You can rejoin later with the same name and code.')) socket.emit('room:leave', {}, () => { clearSession(); location.reload(); }); break;
@@ -424,6 +464,7 @@ function endYear() {
     return;
   }
   S.confirmEnd = false; clearTimeout(confirmTimer);
+  sound.play('lock');
   act('ready', { ready: true });
 }
 // the year timer: counts down every second
@@ -433,6 +474,7 @@ function tickTimer() {
   const left = Math.max(0, Math.ceil((v.deadline - Date.now() - (S.skew || 0)) / 1000));
   el.classList.remove('hidden');
   el.classList.toggle('urgent', left <= 30);
+  if (left <= 10 && left > 0 && left !== S.lastTick && !me()?.ready) { S.lastTick = left; sound.play('tick', { last: left <= 3 }); }
   el.innerHTML = `${icon('hourglass')}<b>${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</b>`;
   el.title = 'When the timer runs out the year ends for everyone, ready or not.';
 }
@@ -444,6 +486,8 @@ function toggleMenu() {
   m.innerHTML = `<button data-act="menu-tour">${icon('help')}How to play</button>`
     + (isHost() && !S.view.over ? `<button data-act="menu-force">${icon('hourglass')}Force end year (host)</button>` : '')
     + (S.view.over ? `<button data-act="menu-results">${icon('star')}Show results</button>` : '')
+    + `<button data-act="menu-music">${icon(sound.musicOn ? 'sound' : 'mute')}Music: ${sound.musicOn ? 'on' : 'off'}</button>`
+    + `<button data-act="menu-sfx">${icon(sound.sfxOn ? 'sound' : 'mute')}Sound effects: ${sound.sfxOn ? 'on' : 'off'}</button>`
     + `<button data-act="menu-leave">${icon('door')}Leave game</button>`;
   m.classList.remove('hidden');
 }
@@ -452,6 +496,7 @@ function toggleMenu() {
 const DRAWERS = { trade: 'Trade & Diplomacy', fund: 'Crisis Fund', chat: 'Council', chronicle: 'Chronicle' };
 function toggleDrawer(k) { S.drawer === k ? closeDrawer() : openDrawer(k); }
 function openDrawer(k) {
+  if (S.drawer !== k) sound.play('open');
   S.drawer = k;
   $('drawerTitle').textContent = DRAWERS[k];
   for (const p of document.querySelectorAll('.dpane')) p.classList.toggle('on', p.id === 'd-' + k);
@@ -459,7 +504,7 @@ function openDrawer(k) {
   renderGame();
   if (k === 'chat') setTimeout(() => $('chatInput').focus(), 300);
 }
-function closeDrawer() { S.drawer = null; document.body.classList.remove('drawer-open'); $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); renderDock(); poke(); }
+function closeDrawer() { if (S.drawer) sound.play('close'); S.drawer = null; document.body.classList.remove('drawer-open'); $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); renderDock(); poke(); }
 
 // ---------- floating country card ----------
 function openCard(id) { S.card = id; renderCard(); renderMap(); }
@@ -498,11 +543,14 @@ function openIsland() {
   S.worldCam = { ...world.cam };
   document.body.classList.add('island-flying');
   iso.setShape(S.map, id);
+  // the band the island opens in: below the header (taller with the goods row), above the dock
+  iso.inset = innerWidth > 1000 ? { t: me().unlimited ? 180 : 228, b: 96 } : null;
   renderIsland();
   renderMap();
   // the punch: toward your capital, about half way to where your island would fill the screen
   const L = S.map.countries[id].label, cap = world.mapToWorld(L.x, L.y), fill = world.camFor(id, isleBox());
   const punch = { cx: cap.x, cy: cap.y, w: clamp(world.cam.w * 0.4, fill.w * 0.55, fill.w * 1.2) };
+  sound.play('whoosh-down'); sound.setScene('island');
   swoop.descend({
     punch: ms => ms ? world.flyTo(punch, ms, 'in') : setCam(world, punch),
     // behind full cover: the close-up replaces the map, high over your island, with nothing else in sight
@@ -531,6 +579,7 @@ function closeIsland() {
   document.body.classList.add('island-flying');
   el.classList.remove('show-ui');
   renderDock();
+  sound.play('whoosh-up'); sound.setScene('world');
   swoop.ascend({
     rise: ms => { if (ms) iso.rise(ms); },
     cover: () => {
@@ -543,20 +592,22 @@ function closeIsland() {
 }
 
 // ---------- news → toasts, year card ----------
-const NEWS_ICON = { year: 'globe', disaster: 'alert', good: 'check', trade: 'trade', ally: 'shield', bad: 'alert', report: 'scroll', info: 'sun' };
+const NEWS_ICON = { year: 'globe', disaster: 'alert', good: 'check', trade: 'trade', ally: 'shield', bad: 'alert', report: 'scroll', info: 'sun', summit: 'scales' };
 function announceNews() {
   const v = S.view;
   if (v.over) { S.toastedNews = Math.max(S.toastedNews, ...v.news.map(n => n.id)); return; }
   const fresh = v.news.filter(n => n.id > S.toastedNews && n.to !== null && ['trade', 'ally', 'bad'].includes(n.kind));
-  const disasters = v.news.filter(n => n.id > S.toastedNews && n.kind === 'disaster');
+  const disasters = v.news.filter(n => n.id > S.toastedNews && (n.kind === 'disaster' || n.kind === 'summit'));
   S.toastedNews = Math.max(S.toastedNews, ...v.news.map(n => n.id));
-  for (const n of [...disasters, ...fresh].slice(-3)) toast(n.text.replace(/^\p{Extended_Pictographic}️?\s*/u, ''), n.kind === 'disaster' || n.kind === 'bad' ? 'err' : NEWS_ICON[n.kind]);
+  for (const n of [...disasters, ...fresh].slice(-3)) toast(n.text.replace(/^\p{Extended_Pictographic}️?\s*/u, ''), n.kind === 'disaster' ? 'disaster' : n.kind === 'bad' ? 'err' : NEWS_ICON[n.kind]);
+
 }
 function yearCard(prev) {
   const v = S.view, d = Math.round((v.warming - prev.warming) * 10) / 10;
   const el = $('yearCard');
-  el.innerHTML = `<div class="n">Year ${v.year}</div><div class="s">Global Warming ${v.warming} <span class="${d > 0 ? 'bad' : 'good'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}</span> · Climate ${v.climate}</div>`;
+  el.innerHTML = `<div class="n">Year ${v.year}</div><div class="s">Global Warming ${v.warming} <span class="${d > 0 ? 'bad' : 'good'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}</span> · Climate ${v.climate}</div>${v.summit ? '<div class="s summit-line">The Global Summit meets this year</div>' : ''}`;
   el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+  sound.play('year');
 }
 
 // ---------- rendering ----------
@@ -572,9 +623,11 @@ function renderGame() {
   if (S.card != null) renderCard();
   if (S.island) renderIsland();
   if (S.drawer) ({ trade: renderTrade, fund: renderFund, chat: renderChat, chronicle: renderChronicle })[S.drawer]();
+  renderSummitScreen();
   const banner = $('banner');
   if (m && !m.alive) { banner.innerHTML = `${icon('skull')} ${esc(m.name)} ${esc(m.cause)} in year ${m.elimYear}. You can still watch and talk.`; banner.classList.remove('hidden'); }
   else banner.classList.add('hidden');
+  document.body.classList.toggle('has-banner', !banner.classList.contains('hidden'));
   renderEnding();
 }
 
@@ -596,7 +649,8 @@ function renderMap() {
   world.setMarks({ hover: S.hover >= 0 ? S.hover : (S.card ?? -1), mine: v.myId ?? -1, allies: v.allies, dead: v.countries.filter(c => !c.alive).map(c => c.id), haze });
   // neighbours' names only where the title, the panel and the dock leave the sea clear
   const wide = innerWidth > 1000;
-  iso.setMarks({ clear: { l: 10, t: wide ? 200 : 160, r: ISLE_PANEL(innerWidth) + 10, b: wide ? 110 : 20 }, hover: S.hover >= 0 ? S.hover : (S.card ?? -1), mine: -1, unnamed: v.myId ?? -1, allies: v.allies, dead: v.countries.filter(c => !c.alive).map(c => c.id) });
+  const headB = document.querySelector('.island-head')?.getBoundingClientRect().bottom || 0;
+  iso.setMarks({ clear: { l: 10, t: wide ? Math.max(120, headB + 12) : 160, r: ISLE_PANEL(innerWidth) + 10, b: wide ? 110 : 20 }, hover: S.hover >= 0 ? S.hover : (S.card ?? -1), mine: -1, unnamed: v.myId ?? -1, allies: v.allies, dead: v.countries.filter(c => !c.alive).map(c => c.id) });
 }
 function renderMarkers() {
   const v = S.view;
@@ -619,21 +673,25 @@ function renderHud() {
   $('treasury').classList.toggle('hidden', !m);
   // solo: unlimited gold and goods show as ∞
   const amt = n => m.unlimited ? '∞' : fmt(n), unl = m?.unlimited ? ' · unlimited in single player' : '';
-  if (m) $('treasury').innerHTML = $('isleRes').innerHTML = `<span class="res gold-r" title="Gold: your only money${unl}">${icon('gold')}${amt(m.gold)}</span>`
+  if (m && m.unlimited) {
+    $('treasury').innerHTML = `<span class="res unl" title="In single player your gold and goods never run out">${icon('gold')}Unlimited gold and goods</span>`;
+    $('isleRes').innerHTML = '';
+  } else if (m) $('treasury').innerHTML = $('isleRes').innerHTML = `<span class="res gold-r" title="Gold: your only money${unl}">${icon('gold')}${amt(m.gold)}</span>`
     + RES.map(r => `<span class="res ${r === m.spec ? 'spec' : ''}" title="${RES_NAMES[r]}${r === m.spec ? ' (your specialty)' : ''}${unl}">${icon(r)}${amt(m.stock[r])}</span>`).join('');
   $('sky').innerHTML = `<div class="year"><div class="n">${v.over ? 'Fin' : 'Year ' + v.year}</div><div class="of">of ${v.years}</div></div>`
     + gauge('Warming', 'thermo', v.warming, v.targets.warming, v.targets.emergencyAt)
     + gauge('Climate', 'storm', v.climate, v.targets.climate, 100)
-    + (v.emergency && !v.over ? '<span class="emerg">Emergency · gifts ×2</span>' : v.holdStreak ? `<span class="hold">On target ${v.holdStreak}/${v.hold}</span>` : '');
+    + (v.emergency && !v.over ? '<span class="emerg">Emergency · gifts ×2</span>' : v.holdStreak ? `<span class="hold">On target ${v.holdStreak}/${v.hold}</span>` : '')
+    + (v.summit ? `<button class="summit-chip" data-open="summit" title="The Global Summit meets this year. Vote on the new rules for every nation.">${icon('scales')}Summit${unvoted() ? ' · vote' : ''}</button>` : '');
   const alive = v.countries.filter(c => c.alive), readyN = alive.filter(c => c.ready).length;
   if (!m?.alive || v.over) { $('endTurn').innerHTML = ''; return; }
+  const dots = `<span class="ready-dots">${alive.map(c => `<i class="${c.ready ? 'on' : ''}" title="${esc(c.playerName)}${c.ready ? ' is ready' : ' is still playing'}"></i>`).join('')}</span>`;
   const seal = m.ready
-    ? `<button class="seal waiting" id="readyBtn" disabled title="Your year is locked in. The next one starts when everyone is ready${v.deadline ? ' or the timer runs out' : ''}.">${icon('lock')}<b>Locked in</b><small>${readyN}/${alive.length} ready</small></button>`
+    ? `<button class="seal waiting" id="readyBtn" disabled title="Your year is locked in. The next one starts when everyone is ready${v.deadline ? ' or the timer runs out' : ''}.">${icon('lock')}<span><b>Locked in</b><small>${dots}${readyN}/${alive.length} ready</small></span></button>`
     : S.confirmEnd
-      ? `<button class="seal confirm" id="readyBtn" title="You can't change anything after this until next year">${icon('lock')}<b>Lock in?</b><small>Click again</small></button>`
-      : `<button class="seal" id="readyBtn" title="Finish your year. It locks in your choices.">${icon('check')}<b>End Year</b><small>${readyN}/${alive.length} ready</small></button>`;
-  $('endTurn').innerHTML = `<div id="yearTimer" class="year-timer glass hidden"></div>${seal}
-    <div class="ready-dots glass">${alive.map(c => `<i class="${c.ready ? 'on' : ''}" title="${esc(c.playerName)}${c.ready ? ' is ready' : ' is still playing'}"></i>`).join('')}</div>`;
+      ? `<button class="seal confirm" id="readyBtn" title="You can't change anything after this until next year">${icon('lock')}<span><b>Lock in?</b><small>${unvoted() ? 'Summit ballot not cast yet' : 'Click again to confirm'}</small></span></button>`
+      : `<button class="seal" id="readyBtn" title="Finish your year. It locks in your choices.">${icon('check')}<span><b>End year</b><small>${dots}${readyN}/${alive.length} ready</small></span></button>`;
+  $('endTurn').innerHTML = `<div id="yearTimer" class="year-timer glass hidden"></div>${seal}`;
   tickTimer();
 }
 function renderDock() {
@@ -649,6 +707,9 @@ function renderDock() {
     chatN += msgs.filter(x => x.id > (S.seenChat[ch] || 0) && x.from !== v.myId).length;
   }
   $('bChat').textContent = chatN || '';
+  $('bSummit').textContent = unvoted() || '';
+  if (chatN > (S.chatN || 0)) sound.play('chat');
+  S.chatN = chatN;
 }
 
 function disasterAlert(c, mine) {
@@ -673,6 +734,7 @@ function renderCard() {
       <div><div class="k">GDP</div><div class="v">${fmt(c.gdp)}</div></div>
       <div><div class="k">Poverty</div><div class="v">${c.poverty}%</div></div>
       <div><div class="k">Emissions</div><div class="v">${c.emissions} CO₂</div></div>
+      ${c.gifts != null ? `<div title="Open Books passed at the summit: every nation's gifts are public"><div class="k">Gifts to the fund</div><div class="v">${fmt(c.gifts)}</div></div>` : ''}
       <div title="What ${esc(c.name)} sells best, and the quality it arrives at. Seller rating: ${c.rating == null ? 'no sales yet' : c.rating}"><div class="k">Specialty</div><div class="v spec-v">${icon(c.spec)}${SPEC_TEXT[c.spec]}${qTag(c.quality)}</div></div>
     </div>`;
   if (c.gold !== undefined) h += `<div class="peek">${icon('shield')}<span class="res">${icon('gold')}${fmt(c.gold)}</span>${RES.map(r => `<span class="res">${icon(r)}${fmt(c.stock[r])}</span>`).join('')}<span>Specialty: <b>${SPEC_TEXT[c.spec]}</b></span></div>`;
@@ -701,7 +763,15 @@ function sparkline(values, color) {
   return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="sg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".35"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
     <polygon points="0,${H} ${pts.join(' ')} ${W},${H}" fill="url(#sg)"/><polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
-const envColor = x => x >= 60 ? 'var(--good)' : x >= 35 ? 'var(--warn)' : 'var(--bad)';
+// one rule for colour: green only when it is good, red only when it is bad, plain in between
+const envTone = x => (x >= 60 ? 'good' : x < 20 ? 'bad' : '');
+const envColor = x => (x >= 60 ? 'var(--good)' : x < 20 ? 'var(--bad)' : 'var(--text)');
+/** ▲ / ▼ against last year, coloured by direction; nothing when it barely moved. */
+function trendMark(now, before, fmtD = d => Math.abs(d).toFixed(0)) {
+  const d = now - before;
+  if (before == null || Math.abs(d) < 0.5) return '';
+  return `<i class="tr ${d > 0 ? 'up' : 'down'}" title="${d > 0 ? '+' : '−'}${fmtD(d)} since last year">${d > 0 ? '▲' : '▼'}</i>`;
+}
 
 function renderIsland() {
   const v = S.view, m = me(); if (!m) return;
@@ -709,19 +779,18 @@ function renderIsland() {
   skyTint(m, civ.clean);
   iso.setState(viewState());
   $('isleName').textContent = m.name;
-  $('isleSub').innerHTML = `Ruled by ${esc(m.playerName)} · Specialty <b class="gold-t">${SPEC_TEXT[m.spec]}</b> · ${m.baseQuality} quality`;
-  const span = Math.max(1, civ.to - civ.from);
-  $('civ').innerHTML = `<div class="fine">Civilization</div><div class="age">${civ.age}</div><div class="bar"><i style="width:${civ.value}%"></i></div>
-    <div class="fine"><span>${civ.value} / 100</span><span>${civ.next ? `${civ.next} at ${civ.to}` : 'The peak of civilization'}</span></div>`;
-  const prevPop = m.trend.length > 1 ? m.trend[m.trend.length - 2].pop : m.pop;
-  const dPop = m.pop - prevPop;
-  $('isleChips').innerHTML = [
-    [`people`, `<b>${popFmt(m.pop)}</b> <span class="${dPop >= 0 ? 'good' : 'bad'}">${dPop >= 0 ? '▲' : '▼'}${popFmt(Math.abs(dPop))}</span>`, 'var(--text)'],
-    ['air', `Air <b>${Math.round(m.env.air)}</b>`, envColor(m.env.air)],
-    ['land', `Land <b>${Math.round(m.env.land)}</b>`, envColor(m.env.land)],
-    ['water', `Water <b>${Math.round(m.env.water)}</b>`, envColor(m.env.water)],
-    ['energy', `Clean energy <b>${Math.round(civ.clean * 100)}%</b>`, civ.clean > 0.5 ? 'var(--good)' : civ.clean > 0 ? 'var(--warn)' : 'var(--faint)'],
-  ].map(([ic, t, c]) => `<span class="isle-chip"><span style="color:${c}">${icon(ic)}</span>${t}</span>`).join('');
+  $('isleSub').innerHTML = `Ruled by ${esc(m.playerName)}<span class="sep-dot">·</span>Specialty <b>${SPEC_TEXT[m.spec]}</b>${qTag(m.baseQuality)}`;
+  const last = m.trend.length > 1 ? m.trend[m.trend.length - 2] : null;
+  const dPop = last ? m.pop - last.pop : 0, pct = last?.pop ? dPop / last.pop * 100 : 0;
+  const popD = Math.abs(pct) < 0.05 ? '<span class="steady">steady</span>' : `<span class="${pct > 0 ? 'good' : 'bad'}">${pct > 0 ? '▲' : '▼'}${Math.abs(pct).toFixed(1)}%</span>`;
+  const env = k => { const x = Math.round(m.env[k]); return `<div class="st ${envTone(x)}" title="${k[0].toUpperCase() + k.slice(1)} quality: 60+ is clean, under 20 is dangerous">
+      <span class="k">${icon(k)}${k[0].toUpperCase() + k.slice(1)}</span><span class="v">${x}${trendMark(x, last?.[k])}</span><span class="mb"><b style="width:${x}%"></b></span></div>`; };
+  const cleanPct = Math.round(civ.clean * 100);
+  $('isleStats').innerHTML = `
+    <div class="st" title="Population · room for ${popFmt(m.popCap)}"><span class="k">${icon('people')}People</span><span class="v">${popFmt(m.pop)}${popD}</span></div>
+    ${env('air')}${env('land')}${env('water')}
+    <div class="st ${cleanPct >= 60 ? 'good' : ''}" title="Share of your power that is clean"><span class="k">${icon('energy')}Clean power</span><span class="v">${cleanPct}%</span><span class="mb"><b style="width:${cleanPct}%"></b></span></div>
+    <div class="st civ-st" title="Civilization: buildings, living conditions and clean power. ${civ.next ? `${civ.next} at ${civ.to}.` : 'The peak of civilization.'}"><span class="k">${icon('temple')}${civ.age}</span><span class="v">${civ.value}<small>/100</small></span><span class="mb gold"><b style="width:${civ.value}%"></b></span></div>`;
   for (const b of $('isleTabs').children) b.classList.toggle('on', b.dataset.itab === S.itab);
   for (const p of ['overview', 'resources', 'build', 'laws']) $('i-' + p).classList.toggle('hidden', p !== S.itab);
   ({ overview: renderOverview, resources: renderResources, build: renderBuild, laws: renderLaws })[S.itab](civ);
@@ -745,11 +814,11 @@ function envWhy(m) {
 }
 /** The island's sky: hazy brown over dirty air and fossil power, clear blue when air is clean. */
 function skyTint(m, clean) {
-  const a = clamp((m.env.air - 10) / 75 * 0.8 + clean * 0.2, 0, 1);
+  const a = clamp(0.35 + (m.env.air - 20) / 60 * 0.5 + clean * 0.15, 0, 1);
   const mix = (x, y) => x.map((v, i) => Math.round(v + (y[i] - v) * a));
   const el = $('island').style;
-  el.setProperty('--sky-a', `rgb(${mix([70, 62, 44], [34, 92, 118])})`);
-  el.setProperty('--sky-b', `rgb(${mix([30, 27, 20], [12, 36, 48])})`);
+  el.setProperty('--sky-a', `rgb(${mix([64, 74, 78], [30, 98, 128])})`);
+  el.setProperty('--sky-b', `rgb(${mix([24, 30, 33], [10, 38, 52])})`);
 }
 function renderOverview(civ) {
   const v = S.view, m = me(), f = m.forecast;
@@ -764,28 +833,9 @@ function renderOverview(civ) {
   const foodOk = foodHave >= f.foodNeed, energyOk = m.cleanEnergy + fuelHave >= f.energyNeed;
   const cleanPct = clamp(m.cleanEnergy / Math.max(1, f.energyNeed) * 100, 0, 100);
   const r = m.lastReport;
+  const steady = Math.abs(growth) < 0.05;
   $('i-overview').innerHTML = `
     ${disasterAlert(m, true)}
-    <section class="block">
-      <h4>Population</h4>
-      <div class="headline"><div class="big">${popFmt(m.pop)}</div><div class="delta ${growth >= 0 ? 'good' : 'bad'}">${growth >= 0 ? '▲' : '▼'} ${Math.abs(growth).toFixed(1)}% last year</div></div>
-      ${sparkline(pops, '#e8c77a')}
-      <div class="kv3">
-        <div title="People grow with clean air, land and water, food and services."><span>Room for</span><b>${popFmt(m.popCap)}</b></div>
-        <div title="Living conditions. ${RULES.goodLiving}+ is good."><span>Living</span><b class="${m.living >= RULES.goodLiving ? 'good' : m.living >= 35 ? 'warn' : 'bad'}">${m.living}<small> / ${RULES.goodLiving}</small></b></div>
-        ${(() => { const L = townLook(m.living); return `<div title="${L.next ? `At ${L.next[0]}+ living your towns turn ${L.next[2].toLowerCase()}.` : 'Gardens and flowers everywhere.'}"><span>Towns</span><b>${L.name}</b></div>`; })()}
-      </div>
-    </section>
-    <section class="block">
-      <h4>How clean is it</h4>
-      <div class="meters">${[['air', 'Air'], ['land', 'Land'], ['water', 'Water']].map(([k, n]) => `<div class="meter-row"><span class="l">${icon(k)}${n}</span><div class="bar"><i style="width:${m.env[k]}%;background:${envColor(m.env[k])};color:${envColor(m.env[k])}"></i></div><b>${Math.round(m.env[k])}</b></div>`).join('')}</div>
-      ${envWhy(m)}
-    </section>
-    <section class="block">
-      <h4>Energy</h4>
-      <div class="mix" title="Clean vs fossil energy"><i style="width:${cleanPct}%;background:var(--good)"></i><i style="width:${100 - cleanPct}%;background:#7a6a5a"></i></div>
-      <div class="legend mix-key"><span><i style="background:var(--good)"></i>Clean ${fmt(m.cleanEnergy)}</span><span title="Burns coal first, then oil & gas"><i style="background:#7a6a5a"></i>Fuel ${fmt(Math.max(0, f.energyNeed - m.cleanEnergy))}</span><span class="sp"></span>${cleanPct < 100 ? `<button class="fix" data-itab="build" data-goto="solar">${icon('plus')}Clean power</button>` : ''}</div>
-    </section>
     <section class="block">
       <h4>This year</h4>
       <div class="needs">
@@ -794,6 +844,25 @@ function renderOverview(civ) {
         <div class="need">${icon('factory')}<div><div class="t">Carbon</div><div class="s">≈${fmt(co2)} CO₂ · ${v.allowance} free</div></div><span class="ok ${fee ? 'meh' : 'yes'}">${fee ? `Fee ≈ ${fmt(fee)}` : 'No fee'}</span></div>
       </div>
       ${!foodOk || !energyOk ? `<div class="row-btns"><button class="btn sm" data-open="trade">${icon('trade')}Buy it</button><button class="btn ghost sm" data-itab="resources">${icon('land')}Land use</button></div>` : ''}
+    </section>
+    <section class="block">
+      <h4>Your people</h4>
+      <div class="headline"><div class="big">${popFmt(m.pop)}</div><div class="delta ${steady ? 'steady' : growth > 0 ? 'good' : 'bad'}">${steady ? 'No change last year' : `${growth > 0 ? '▲' : '▼'} ${Math.abs(growth).toFixed(1)}% last year`}</div></div>
+      ${sparkline(pops, '#cfe0d8')}
+      <div class="kv3">
+        <div title="People grow with clean air, land and water, food and services."><span>Room for</span><b>${popFmt(m.popCap)}</b></div>
+        <div title="Living conditions. ${RULES.goodLiving}+ is good."><span>Living</span><b class="${m.living >= RULES.goodLiving ? 'good' : m.living < 15 ? 'bad' : ''}">${m.living}<small> / ${RULES.goodLiving}</small></b></div>
+        ${(() => { const L = townLook(m.living); return `<div title="${L.next ? `At ${L.next[0]}+ living your towns turn ${L.next[2].toLowerCase()}.` : 'Gardens and flowers everywhere.'}"><span>Towns</span><b>${L.name}</b></div>`; })()}
+      </div>
+    </section>
+    <section class="block">
+      <h4>What changes your land and water</h4>
+      ${envWhy(m)}
+    </section>
+    <section class="block">
+      <h4>Energy</h4>
+      <div class="mix" title="Clean vs fossil energy"><i style="width:${cleanPct}%;background:var(--good)"></i><i style="width:${100 - cleanPct}%;background:#6f6458"></i></div>
+      <div class="legend mix-key"><span><i style="background:var(--good)"></i>Clean ${fmt(m.cleanEnergy)}</span><span title="Burns coal first, then oil & gas"><i style="background:#6f6458"></i>Fuel ${fmt(Math.max(0, f.energyNeed - m.cleanEnergy))}</span><span class="sp"></span>${cleanPct < 100 ? `<button class="fix" data-itab="build" data-goto="solar">${icon('plus')}Clean power</button>` : ''}</div>
     </section>
     ${r ? `<section class="block"><h4>Last year</h4><div class="report">
       <div><span>Taxes</span><span class="good">+${fmt(r.taxes)}</span></div>
@@ -816,13 +885,14 @@ function renderBuild() {
   $('i-build').innerHTML = `<div class="build-key" title="Buildings cost gold and materials: food, coal, oil & gas or copper. Upkeep is 3% of the gold price every year. They start working at the end of the year.">${icon('hourglass')}Works from next year<span>·</span>${icon('gold')}3% upkeep a year</div>`
     + Object.keys(CAT_ICON).map(cat => `<div class="upg-cat"><h4>${icon(CAT_ICON[cat])}${cat}</h4>${UPGRADES.filter(u => u.cat === cat).map(u => {
       const built = m.upgrades.includes(u.id), reqOk = m.buildable.find(b => b.id === u.id)?.ok;
-      const mat = Object.entries(u.mat || {}), goldOk = m.gold >= u.cost, cuOk = mat.every(([r, n]) => m.stock[r] >= n);
+      const cost = m.buildable.find(b => b.id === u.id)?.cost ?? u.cost;
+      const mat = Object.entries(u.mat || {}), goldOk = m.gold >= cost, cuOk = mat.every(([r, n]) => m.stock[r] >= n);
       let right;
       if (built) right = `<span class="done">${icon('check')}Built</span>`;
       else if (!reqOk) right = `<span class="lock" title="Needs ${esc(u.req)}">${icon('lock')}${esc(u.req)}</span>`;
       else right = `<button class="btn ${goldOk && cuOk && !frozen() ? 'gold' : ''} sm" data-act="build" data-upg="${u.id}" ${goldOk && cuOk && !frozen() ? '' : 'disabled'}>Build</button>`;
       return `<div class="upg ${built ? 'built' : ''}" data-upgid="${u.id}" title="${esc(u.desc)}"><div class="nm">${esc(u.name)}</div><div class="fxs">${fxTags(u)}</div>
-        <div class="cost"><span class="${goldOk || built ? '' : 'short'}" title="Gold">${icon('gold')}${fmt(u.cost)}</span>${mat.map(([r, n]) => `<span class="${m.stock[r] >= n || built ? '' : 'short'}" title="${RES_NAMES[r]}">${icon(r)}${n}</span>`).join('')}</div>${right}</div>`;
+        <div class="cost"><span class="${goldOk || built ? '' : 'short'}" title="Gold${cost < u.cost ? ` (${fmt(u.cost)} before the summit discount)` : ''}">${icon('gold')}${fmt(cost)}${cost < u.cost ? '<small class="disc">summit</small>' : ''}</span>${mat.map(([r, n]) => `<span class="${m.stock[r] >= n || built ? '' : 'short'}" title="${RES_NAMES[r]}">${icon(r)}${n}</span>`).join('')}</div>${right}</div>`;
     }).join('')}</div>`).join('');
 }
 
@@ -910,13 +980,73 @@ function renderFund() {
     <ul class="rules">
       <li title="Warming rises as nations burn coal and oil, and creeps up on its own. Climate follows warming a few years later; a wild climate shrinks harvests and brings more disasters.">${icon('fund')}<span>Gifts cool warming, up to <b>−${RULES.maxDrop}</b> a year</span></li>
       <li title="At warming ${v.targets.emergencyAt} or more it's an emergency.">${icon('alert')}<span>Warming ${v.targets.emergencyAt}+: gifts count <b>×2</b></span></li>
-      <li title="Half of every fee goes to the fund, half to nations under the limit.">${icon('gold')}<span>Carbon fee: <b>${RULES.carbonFee}</b> gold per CO₂ over ${v.allowance}</span></li>
+      <li title="Half of every fee goes to the fund, half to nations under the limit.">${icon('gold')}<span>Carbon fee: <b>${v.carbonFee ?? RULES.carbonFee}</b> gold per CO₂ over ${v.allowance}</span></li>
     </ul>
     ${m ? `<div class="mini-stats"><div><div class="k">Your CO₂ last year</div><div class="v">${m.emissions}</div></div><div><div class="k">You've given</div><div class="v gold-t">${fmt(m.contributed)}</div></div>
-      <div><div class="k">Fees paid</div><div class="v">${fmt(m.feesPaid)}</div></div><div><div class="k">Dividends</div><div class="v">${fmt(m.dividends)}</div></div></div>` : ''}`;
+      <div><div class="k">Fees paid</div><div class="v">${fmt(m.feesPaid)}</div></div><div><div class="k">Dividends</div><div class="v">${fmt(m.dividends)}</div></div></div>` : ''}
+    ${v.laws?.includes('openbooks') ? `<section class="block"><h4>${icon('eye')}Gifts on record · Open Books</h4>${[...v.countries].sort((a, b) => (b.gifts || 0) - (a.gifts || 0)).map(c => `<div class="gift-row"><span>${esc(c.name)}</span><b>${fmt(c.gifts || 0)}</b></div>`).join('')}</section>` : ''}`;
   if (m) for (const k of KEYS) $(`have-f-${k}`).textContent = `you have ${fmt(k === 'gold' ? m.gold : m.stock[k])}`;
   const dis = frozen();
   for (const el of $('d-fund').querySelectorAll('input, #contribBtn')) el.disabled = dis;
+}
+
+// ---------- the Global Summit: a full-screen secret ballot ----------
+/** Motions still waiting for this nation's ballot (0 once it's cast, or when there's no summit). */
+function unvoted() {
+  const v = S.view, m = me();
+  return v?.summit && m?.alive && !v.over && !v.summit.myBallot ? v.summit.motions.length : 0;
+}
+const motionFx = mo => (mo.fx || []).map(([ic, t]) => `<span class="fx">${icon(ic)}${t}</span>`).join('');
+function openSummit(mode) {
+  if (!S.view || S.view.over) return;
+  S.summitMode = mode || (S.view.summit ? 'vote' : 'info');
+  if (!S.summitOpen) sound.play(mode === 'reveal' ? 'year' : 'open');
+  S.summitOpen = true; closeCard(); if (S.drawer) closeDrawer();
+  S.summitHtml = null; renderSummitScreen();
+  // the cards rise in once, when the screen opens, not on every update
+  const el = $('summitScreen'); el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
+  clearTimeout(S.summitEnter); S.summitEnter = setTimeout(() => el.classList.remove('enter'), 1200);
+}
+function closeSummit() { if (!S.summitOpen) return; S.summitOpen = false; sound.play('close'); renderSummitScreen(); renderHud(); poke(); }
+function renderSummitScreen() {
+  const el = $('summitScreen'), v = S.view;
+  if (!S.summitOpen || !v || v.over) { el.classList.add('hidden'); document.body.classList.remove('summit-open'); return; }
+  document.body.classList.add('summit-open');
+  const m = me(), s = v.summit, laws = v.laws || [];
+  const lawList = laws.length ? `<div class="sm-laws">${laws.map(id => `<span class="fx" title="${esc(MOTION[id].desc)}">${icon('check')}${esc(MOTION[id].name)}</span>`).join('')}</div>` : '<p class="fine">None yet. Every nation still plays by the starting rules.</p>';
+  let h;
+  if (S.summitMode === 'reveal' && v.summits?.length) {
+    const su = v.summits.at(-1);
+    h = `<div class="eyebrow">Year ${su.year} · Global Summit</div><h1 class="sm-title">The Summit has decided</h1>
+      <p class="sm-sub">The ballots were secret, and only the totals are known. What passed now applies to every nation for the rest of the game.</p>
+      <div class="sm-cards">${su.results.map(r => { const mo = MOTION[r.id], tot = Math.max(1, r.yes + r.no);
+        return `<div class="sm-card result ${r.passed ? 'passed' : 'failed'}"><div class="verdict">${icon(r.passed ? 'check' : 'close')}${r.passed ? 'Passed' : 'Rejected'}</div><h3>${esc(mo.name)}</h3><p>${esc(mo.desc)}</p>
+          <div class="tallybar"><i class="y" style="width:${r.yes / tot * 100}%"></i><i class="n" style="width:${r.no / tot * 100}%"></i></div>
+          <div class="tallies"><span class="y">${r.yes} Yes</span><span class="n">${r.no} No</span>${r.abstain ? `<span>${r.abstain} did not vote</span>` : ''}</div></div>`; }).join('')}</div>
+      <div class="sm-actions"><button class="btn gold" data-act="close-summit">Continue</button></div>`;
+  } else if (s) {
+    const cast = s.myBallot, draft = cast || S.ballot || {}, all = s.motions.every(id => draft[id]), can = m?.alive && !cast;
+    h = `<div class="eyebrow">Year ${s.year} · Global Summit</div><h1 class="sm-title">The nations convene</h1>
+      <p class="sm-sub">The summit has put ${s.motions.length} new rules on the table. Vote on each in secret. A rule passes with more Yes than No votes, and applies to <b>every nation</b> from next year until the end of the game.</p>
+      <div class="sm-cards">${s.motions.map((id, i) => { const mo = MOTION[id], my = draft[id];
+        return `<div class="sm-card ${my || ''} ${cast ? 'cast' : ''}"><div class="num">Motion ${i + 1}</div><h3>${esc(mo.name)}</h3><p>${esc(mo.desc)}</p><div class="fxs">${motionFx(mo)}</div>
+          <div class="sm-vote">${['yes', 'no'].map(vt => `<button class="vb ${vt} ${my === vt ? 'on' : ''}" data-act="vote" data-motion="${id}" data-vote="${vt}" ${can ? '' : 'disabled'}>${icon(vt === 'yes' ? 'check' : 'close')}${vt === 'yes' ? 'Yes' : 'No'}</button>`).join('')}</div></div>`; }).join('')}</div>
+      <div class="sm-foot">${icon('lock')}<span>${cast ? '<b>Your ballot is cast.</b> No one will ever see how you voted.' : 'Your ballot is secret: only the totals are ever announced. Once cast, it can\'t be changed.'} <b>${s.voted} of ${s.voters}</b> nations have voted.</span></div>
+      <div class="sm-actions">${can ? `<button class="btn ghost" data-act="close-summit">Decide later</button><button class="btn gold" data-act="cast-ballot" ${all ? '' : 'disabled'}>${icon('lock')}${all ? 'Cast secret ballot' : `Vote on all ${s.motions.length} motions`}</button>` : '<button class="btn gold" data-act="close-summit">Back to the world</button>'}</div>
+      <div class="sm-inforce"><h4>Rules already in force</h4>${lawList}</div>`;
+  } else {
+    if (!('nextSummit' in v)) h = `<div class="eyebrow">Global Summit</div><h1 class="sm-title">Server needs a restart</h1>
+      <p class="sm-sub">This game server is running an older version without the Global Summit. Stop it and run <b>npm start</b> again; saved games carry on.</p>
+      <div class="sm-actions"><button class="btn gold" data-act="close-summit">Back to the world</button></div>`;
+    else h = `<div class="eyebrow">Global Summit</div><h1 class="sm-title">${v.nextSummit ? `Next summit in year ${v.nextSummit}` : 'No more summits'}</h1>
+      <p class="sm-sub">Every 5 years the summit puts new rules on the table and the nations vote on them in secret. What passes applies to every nation for the rest of the game.</p>
+      <div class="sm-inforce"><h4>Rules in force</h4>${lawList}</div>
+      ${v.summits?.length ? `<div class="sm-inforce"><h4>Past summits</h4>${v.summits.map(su => `<div class="sm-past"><span class="yr">Year ${su.year}</span>${su.results.map(r => `<span class="fx ${r.passed ? '' : 'dim'}">${esc(MOTION[r.id].name)} · ${r.passed ? 'passed' : 'rejected'} ${r.yes}–${r.no}</span>`).join('')}</div>`).join('')}</div>` : ''}
+      <div class="sm-actions"><button class="btn gold" data-act="close-summit">Back to the world</button></div>`;
+  }
+  const html = `<div class="sm-inner"><div class="sm-emblem">${icon('scales')}</div>${h}</div>`;
+  if (html !== S.summitHtml) { S.summitHtml = html; el.innerHTML = html; }
+  el.classList.remove('hidden');
 }
 
 function renderChat() {
@@ -959,6 +1089,7 @@ function renderEnding() {
   const top = r.ranked.slice(0, 3).map(id => byId[id]);
   const order = [[top[1], 'p2', 'II'], [top[0], 'p1', 'I'], [top[2], 'p3', 'III']];
   el.classList.toggle('lost', !r.win);
+  if (!S.endPlayed) { S.endPlayed = true; sound.play(r.win ? 'win' : 'lose'); sound.setMood({ health: r.win ? 1 : 0.1 }); }
   el.innerHTML = `<div class="end-inner">
     <div class="eyebrow">Year ${Math.min(v.year, v.years)} · the end</div>
     <h1 class="end-title">${r.win ? 'The World Endures' : 'The World Is Lost'}</h1>

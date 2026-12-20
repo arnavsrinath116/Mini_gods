@@ -32,7 +32,7 @@ meta = json.load(open(os.path.join(src, 'meta-dirty-good-verygood.json')))
 part = os.path.join(src, 'meta-dirty-good-verygood-part.json')
 if os.path.exists(part):
     for look, pieces in json.load(open(part))['looks'].items(): meta['looks'][look].update(pieces)
-AX, AY, WIDTH, PAD = meta['ax'], meta['ay'], 1024, 2
+AX, AY, WIDTH, PAD = meta['ax'], meta['ay'], 2048, 2
 atlas = {'ss': meta['ss'], 'looks': {}}
 
 for look, pieces in meta['looks'].items():

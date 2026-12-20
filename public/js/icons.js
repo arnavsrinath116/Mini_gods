@@ -1,5 +1,7 @@
 // Mini Gods line icons (24×24, drawn with currentColor). icon('gold') → SVG string.
 const P = {
+  sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.8 7.8 0 0 1 0 11"/>',
+  mute: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
   gold: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/>',
   agri: '<path d="M12 21V7"/><path d="M12 11c-3 0-4.5-2-4.5-4.5 3 0 4.5 2 4.5 4.5z"/><path d="M12 11c3 0 4.5-2 4.5-4.5-3 0-4.5 2-4.5 4.5z"/><path d="M12 16.5c-3 0-4.5-2-4.5-4.5 3 0 4.5 2 4.5 4.5z"/><path d="M12 16.5c3 0 4.5-2 4.5-4.5-3 0-4.5 2-4.5 4.5z"/><path d="M12 7c0-1.8.6-3.2 0-4.5-.6 1.3 0 2.7 0 4.5z"/>',
   coal: '<path d="M4.5 15.5 7.5 8l5.5-2.5 5.5 4 1 6.5-6.5 3.5z"/><path d="M7.5 8l3 5 8.5-3"/><path d="M10.5 13l1.5 6.5"/>',

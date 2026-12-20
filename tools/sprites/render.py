@@ -16,13 +16,13 @@ TOP = '--top' in rest
 rest = [a for a in rest if a != '--top']
 LOOKS = rest or ['dirty', 'good', 'verygood']
 
-SS = 4                                  # sprite pixels per island pixel
+SS = 8                                  # sprite pixels per island pixel: sharp up to the deepest zoom on a retina screen
 TILE_PX = 30 * SS                       # a tile's diamond is this wide
 PPU = TILE_PX / math.sqrt(2)            # pixels per Blender unit, across the screen
-W, H = 256, 512                         # every render; the tile centre sits at (W/2, AY)
-AY = 448
-TOP_PX = 64                             # top view: one tile is this many pixels square
-if TOP: W, H, AY = 192, 192, 96
+W, H = 512, 1024                        # every render; the tile centre sits at (W/2, AY)
+AY = 896
+TOP_PX = 128                            # top view: one tile is this many pixels square
+if TOP: W, H, AY = 384, 384, 192
 
 SUB = 'kenney_city-kit-suburban_20/Models/GLB format/'
 COM = 'kenney_city-kit-commercial_2.1/Models/GLB format/'
@@ -67,12 +67,44 @@ PIECES = {
     'tower-3': [P(COM + 'building-skyscraper-c.glb', s=S_COM, tex='com/variation-b')],
     'tower-4': [P(COM + 'building-skyscraper-e.glb', s=S_COM)],
     'tower-5': [P(COM + 'building-skyscraper-b.glb', s=S_COM, tex='com/variation-a')],
+    # more of the kits' buildings, so no street repeats itself
+    'house-6': [P(SUB + 'building-type-b.glb', s=S_SUB, tex='sub/variation-b')],
+    'house-7': [P(SUB + 'building-type-d.glb', s=S_SUB, turn=90)],
+    'house-8': [P(SUB + 'building-type-g.glb', s=S_SUB, tex='sub/variation-c')],
+    'house-9': [P(SUB + 'building-type-j.glb', s=S_SUB)],
+    'house-10': [P(SUB + 'building-type-l.glb', s=S_SUB, turn=90, tex='sub/variation-b')],
+    'house-11': [P(SUB + 'building-type-o.glb', s=S_SUB, tex='sub/variation-c')],
+    'tower-6': [P(COM + 'building-b.glb', s=S_COM, tex='com/variation-b')],
+    'tower-7': [P(COM + 'building-d.glb', s=S_COM)],
+    'tower-8': [P(COM + 'building-f.glb', s=S_COM, tex='com/variation-a')],
+    'tower-9': [P(COM + 'building-h.glb', s=S_COM)],
+    'tower-10': [P(COM + 'building-i.glb', s=S_COM, tex='com/variation-b')],
+    'tower-11': [P(COM + 'building-m.glb', s=S_COM)],
+    'tower-12': [P(COM + 'building-n.glb', s=S_COM, tex='com/variation-a')],
+    'tower-13': [P(COM + 'building-skyscraper-d.glb', s=S_COM, tex='com/variation-b')],
     'tree-0':  [P(NAT + 'tree_default.glb', s=0.62)],
     'tree-1':  [P(NAT + 'tree_oak.glb', s=0.66)],
     'tree-2':  [P(NAT + 'tree_fat.glb', s=0.64)],
     'tree-3':  [P(NAT + 'tree_detailed.glb', s=0.6, dflt='leaf')],
+    'tree-4':  [P(NAT + 'tree_cone.glb', s=0.6)],
+    'tree-5':  [P(NAT + 'tree_tall.glb', s=0.6)],
+    'tree-6':  [P(NAT + 'tree_plateau.glb', s=0.6)],
+    'tree-7':  [P(NAT + 'tree_simple.glb', s=0.62), P(NAT + 'plant_bush.glb', at=(0.26, -0.22, 0), s=0.7)],
     'pine-0':  [P(NAT + 'tree_pineDefaultA.glb', s=0.58)],
     'pine-1':  [P(NAT + 'tree_pineRoundC.glb', s=0.62)],
+    'pine-2':  [P(NAT + 'tree_pineTallB_detailed.glb', s=0.56)],
+    'palm-0':  [P(NAT + 'tree_palmDetailedTall.glb', s=0.56)],
+    'palm-1':  [P(NAT + 'tree_palmBend.glb', s=0.58, turn=120)],
+    # street furniture and small things, each well under a tile: the game sets them round the streets
+    'lamp':    [P('lamp')],
+    'bench':   [P('bench')],
+    'parasol': [P(COM + 'detail-parasol-a.glb', s=0.32)],
+    'planter': [P(SUB + 'planter.glb', s=0.45)],
+    'bush':    [P(NAT + 'plant_bushDetailed.glb', s=0.75)],
+    'flowers': [P(NAT + 'flower_redA.glb', at=(-0.08, 0.04, 0), s=0.8), P(NAT + 'flower_yellowB.glb', at=(0.08, -0.06, 0), s=0.8), P(NAT + 'flower_purpleA.glb', at=(0.06, 0.1, 0), s=0.7)],
+    'rocks':   [P(NAT + 'rock_smallB.glb', at=(-0.06, 0.04, 0), s=0.7), P(NAT + 'rock_smallFlatA.glb', at=(0.1, -0.06, 0), s=0.7)],
+    'stump':   [P(NAT + 'stump_roundDetailed.glb', s=0.6), P(NAT + 'log.glb', at=(0.16, 0.1, 0), s=0.45, turn=30)],
+    'grass':   [P(NAT + 'grass_large.glb', s=0.7)],
     'field-0': [P(NAT + 'crops_dirtDoubleRow.glb', s=0.88)] + [P(NAT + 'crops_wheatStageB.glb', at=(x, y, 0), s=0.6, dflt='crop') for x in (-0.24, 0, 0.24) for y in (-0.2, 0.2)],
     'field-1': [P(NAT + 'crops_dirtDoubleRow.glb', s=0.88)] + [P(NAT + 'crops_cornStageD.glb', at=(x, y, 0), s=0.4) for x in (-0.24, 0, 0.24) for y in (-0.2, 0.2)],
     'coalplant': [P(IND + 'building-e.glb', s=0.52, emit='top')],
@@ -100,14 +132,30 @@ PIECES = {
     'mine-oil': [P('pumpjack', at=(-0.05, 0, 0)), P(IND + 'detail-tank.glb', at=(0.24, 0.16, 0), s=0.4)],
 }
 # pieces that get a garden when people live well
-GARDEN = {k for k in PIECES if k.split('-')[0] in ('hut', 'house', 'tower', 'school', 'colleges', 'university', 'clinics', 'hospitals', 'tree', 'pine')}
+GARDEN = {k for k in PIECES if k.split('-')[0] in ('hut', 'house', 'tower', 'school', 'colleges', 'university', 'clinics', 'hospitals', 'tree', 'pine', 'palm')}
 GARDEN_AT = [((0.4, -0.38), 'flower_redA.glb'), ((0.42, 0.12), 'plant_bushSmall.glb'), ((-0.12, -0.42), 'flower_yellowA.glb'), ((0.12, -0.44), 'plant_bush.glb')]
+
+
+def use_gpu(sc):
+    """Render on the graphics card when there is one (Metal on a Mac), else the CPU."""
+    try:
+        pr = bpy.context.preferences.addons['cycles'].preferences
+        for kind in ('METAL', 'OPTIX', 'CUDA', 'HIP'):
+            try: pr.compute_device_type = kind
+            except TypeError: continue
+            pr.get_devices()
+            gpus = [d for d in pr.devices if d.type != 'CPU']
+            if gpus:
+                for d in pr.devices: d.use = d.type != 'CPU'
+                sc.cycles.device = 'GPU'; return
+    except Exception as e: print('gpu:', e)
 
 
 def reset(look):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
-    sc.render.engine = 'CYCLES'; sc.cycles.samples = 48; sc.cycles.use_denoising = True
+    sc.render.engine = 'CYCLES'; sc.cycles.samples = 64; sc.cycles.use_denoising = True
+    use_gpu(sc)
     sc.render.film_transparent = True
     sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = W, H, 100
     sc.view_settings.view_transform = 'Standard'
@@ -200,6 +248,20 @@ def make(kind):
         for z in (0.12, 0.26): made.append(add_mesh('primitive_cube_add', wood, size=1, location=(0, 0, z), scale=(0.15, 0.15, 0.02)))
         made.append(add_mesh('primitive_cylinder_add', mat('wheel', KIT['red'], 0.5, 0.3), radius=0.06, depth=0.02, location=(0, 0, 0.4), rotation=(math.pi / 2, 0, 0), vertices=24))
         made.append(add_mesh('primitive_cube_add', mat('shed', KIT['concrete2']), size=1, location=(0.14, 0.12, 0.05), scale=(0.12, 0.1, 0.1)))
+    elif kind == 'lamp':
+        dark = mat('lamppost', KIT['dark'], 0.45, 0.6)
+        made.append(add_mesh('primitive_cylinder_add', dark, bevel=False, radius=0.012, depth=0.42, location=(0, 0, 0.21), vertices=12))
+        made.append(add_mesh('primitive_cylinder_add', dark, bevel=False, radius=0.024, depth=0.03, location=(0, 0, 0.015), vertices=12))
+        arm = add_mesh('primitive_cylinder_add', dark, bevel=False, radius=0.008, depth=0.1, location=(0.04, 0, 0.42), rotation=(0, math.pi / 2, 0), vertices=8); made.append(arm)
+        made.append(add_mesh('primitive_cube_add', dark, size=1, location=(0.09, 0, 0.415), scale=(0.06, 0.035, 0.02)))
+        glow = mat('lampglass', KIT['white'], 0.3); glow.node_tree.nodes['Principled BSDF'].inputs['Emission Color'].default_value = srgb(255, 236, 190)
+        glow.node_tree.nodes['Principled BSDF'].inputs['Emission Strength'].default_value = 1.5
+        made.append(add_mesh('primitive_cube_add', glow, bevel=False, size=1, location=(0.09, 0, 0.402), scale=(0.05, 0.028, 0.008)))
+    elif kind == 'bench':
+        wood, iron = mat('slat', KIT['timber']), mat('iron', KIT['dark'], 0.5, 0.5)
+        made.append(add_mesh('primitive_cube_add', wood, size=1, location=(0, 0, 0.07), scale=(0.24, 0.07, 0.015)))
+        made.append(add_mesh('primitive_cube_add', wood, size=1, location=(0, 0.035, 0.12), scale=(0.24, 0.012, 0.06)))
+        for dx in (-0.1, 0.1): made.append(add_mesh('primitive_cube_add', iron, size=1, location=(dx, 0, 0.035), scale=(0.015, 0.07, 0.07)))
     elif kind == 'pumpjack':
         dark = mat('steel', KIT['steel'], 0.5, 0.4)
         made.append(add_mesh('primitive_cube_add', mat('slab', KIT['concrete2']), size=1, location=(0, 0, 0.02), scale=(0.46, 0.2, 0.04)))
@@ -324,7 +386,7 @@ def render(key, look):
             pts = []
             for q in (px(sc, cam, p) for p in tops):   # one puff per chimney, however its rim was split
                 for o in pts:
-                    if abs(o[0] - q[0]) + abs(o[1] - q[1]) < 16: break
+                    if abs(o[0] - q[0]) + abs(o[1] - q[1]) < 4 * SS: break
                 else: pts.append(q)
             meta['emit'] = pts
         if part.get('_hub') is not None: meta['hub'] = px(sc, cam, part['_hub'])

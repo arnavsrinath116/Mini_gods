@@ -372,6 +372,8 @@ export class CityLife {
   drawLight(g, L, h, a) {
     const [x, y] = this.S(L.i, L.j, h);
     g.globalAlpha = a;
+    // the rendered lamp post when the sheets are in; the drawn one until then
+    if (this.v.spriteAt(g, 'lamp', x, y, this.v.objLook || 'good')) { g.globalAlpha = 1; return; }
     g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.ellipse(x + 2, y + 0.4, 2.6, 0.5, 0.2, 0, Math.PI * 2); g.fill();
     g.strokeStyle = '#4a4e54'; g.lineWidth = 0.45; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - 7.5); g.lineTo(x + 1.4, y - 8); g.stroke();
     g.fillStyle = this.st.living >= 40 ? '#fff4c8' : '#c8c0a8'; g.fillRect(x + 0.9, y - 8.2, 1.2, 0.6);
@@ -460,21 +462,24 @@ export class CityLife {
     const a = 1 - smooth(...LOD.labels, this.v.zoom());
     if (a <= 0.01) return;
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.font = '600 11px "Inter", system-ui, sans-serif';
-    if ('letterSpacing' in g) g.letterSpacing = '1.5px';
     const placed = [];
-    // towns first: where two names would touch, the later one waits until you zoom in
+    // plain names over the land, no badges: towns brighter and larger than farms and works,
+    // with a soft dark halo so they read on any ground. Where two would touch, the later waits.
     for (const hb of [...this.hubs].sort((a, b) => (a.kind === 'town' ? 0 : 1) - (b.kind === 'town' ? 0 : 1))) {
       const N = this.N, i = hb.k % N, j = (hb.k / N) | 0, p = this.v.tileXY(i, j);
       let [x, y] = this.v.worldToScreen(p.x, p.y - 2 - this.sh.height[hb.k] * HZ - 26);
       if (clear && (x < clear.l || y < clear.t || x > this.v.cssW() - clear.r || y > this.v.cssH() - clear.b)) continue;
-      const text = hb.name.toUpperCase(), w = g.measureText(text).width + 16;
+      const town = hb.kind === 'town', text = hb.name.replace(/^./, c => c.toUpperCase());
+      g.font = town ? '600 13px "Inter", system-ui, sans-serif' : '500 11.5px "Inter", system-ui, sans-serif';
+      const w = g.measureText(text).width + 10;
       x = clamp(x, w / 2 + 8, this.v.cssW() - (clear?.r ?? 0) - w / 2 - 8);       // a name near the edge stays whole
-      if (placed.some(r => Math.abs(r.x - x) < (r.w + w) / 2 + 6 && Math.abs(r.y - y) < 24)) continue;
+      if (placed.some(r => Math.abs(r.x - x) < (r.w + w) / 2 + 8 && Math.abs(r.y - y) < 20)) continue;
       placed.push({ x, y, w });
-      g.globalAlpha = a * 0.9;
-      g.fillStyle = 'rgba(10, 18, 20, .62)'; roundRect(g, x - w / 2, y - 10, w, 20, 10); g.fill();
-      g.fillStyle = hb.kind === 'town' ? '#ffe2a0' : '#e6efe9'; g.fillText(text, x, y + 0.5);
+      g.globalAlpha = a * (town ? 1 : 0.82);
+      g.lineJoin = 'round'; g.lineWidth = 3; g.strokeStyle = 'rgba(8, 16, 18, .42)'; g.strokeText(text, x, y);
+      g.shadowColor = 'rgba(0, 0, 0, .5)'; g.shadowBlur = 6;
+      g.fillStyle = town ? '#fff6e2' : '#e2ece6'; g.fillText(text, x, y);
+      g.shadowBlur = 0;
     }
     if ('letterSpacing' in g) g.letterSpacing = '0px';
     g.globalAlpha = 1;

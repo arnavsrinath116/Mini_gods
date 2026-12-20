@@ -149,6 +149,12 @@ try {
       }
       for (const u of ['solar', 'transit', 'watertreat', 'clinics', 'hydro', 'roads']) if ((await p.act('build', { id: u })).ok) break;
       if (m.gold > 3000) await p.act('contribute', { bundle: { gold: Math.floor(m.gold * 0.25) } });
+      // the Global Summit: everyone backs the first motion, and only the first player the second
+      if (p.view.summit) {
+        const [m1, m2, m3] = p.view.summit.motions;
+        const ballot = { [m1]: 'yes', ...(m2 && { [m2]: p === players[0] ? 'yes' : 'no' }), ...(m3 && { [m3]: 'no' }) };
+        ok((await p.act('vote', { ballot })).ok, `${p.name} casts a secret ballot at the year ${year} summit`);
+      }
     }
     for (const p of players) for (const t of p.view.trades.filter(t => t.to === p.view.myId && t.status === 'pending')) await p.act('respondTrade', { id: t.id, accept: p.view.me.stock.agri > 80 });
     await wait(30);
@@ -163,6 +169,8 @@ try {
   ok(A.view.result && Array.isArray(A.view.result.reckoning), 'game over with reckoning');
   ok(A.view.result.reckoning.every(r => typeof r.contributed === 'number'), 'contributions revealed at the end');
   ok((await A.act('build', { id: 'solar' })).error, 'no actions after game over');
+  ok(A.view.summits.length === 5 && A.view.summits.map(x => x.year).join() === '5,10,15,20,25', 'a summit every 5 years: years 5, 10, 15, 20 and 25');
+  ok(A.view.laws.length === 5 && A.view.summits.every(x => x.results[0].passed && (!x.results[1] || !x.results[1].passed)), 'what most nations back passes, what most oppose fails');
   console.log(`  result: ${A.view.result.win ? 'WIN' : 'LOSS'}, podium ${A.view.result.ranked.map(id => A.view.countries[id].name).join(', ')}`);
 
   // the clean-up upgrades each do their job: the same game, one year on, with and without each
@@ -214,6 +222,66 @@ try {
     const o3 = g.act('b', { type: 'offerTrade', to: c.id, give: { gold: 5 }, get: {} });
     g.act('c', { type: 'ready', ready: true });
     ok(g.act('c', { type: 'respondTrade', id: o3.id, accept: true }).ok, 'computer rulers still answer offers after ending their year');
+  }
+
+  // the Global Summit: a vote every 5 years that changes the rules for every nation
+  {
+    const { Game } = await import('../server/game.js');
+    const g = new Game([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }]);
+    const [, , c] = g.countries;
+    ok(!g.summit && g.viewFor('a').nextSummit === 5, 'the first summit is in year 5');
+    ok(/no summit/.test(g.act('a', { type: 'vote', motion: 'carbontax', vote: 'yes' }).error || ''), 'no voting without a summit');
+    g.year = 4;
+    for (const x of ['a', 'b', 'c']) g.act(x, { type: 'ready', ready: true });
+    ok(g.year === 5 && g.summit?.motions.length === 3, 'the summit opens in year 5 with three motions');
+    const [m1, m2, m3] = g.summit.motions;
+    const ballot = (v1, v2, v3) => ({ [m1]: v1, [m2]: v2, [m3]: v3 });
+    ok(/every motion/.test(g.act('a', { type: 'vote', ballot: { [m1]: 'yes' } }).error || ''), 'a ballot needs a Yes or No on every motion');
+    ok(g.act('a', { type: 'vote', ballot: { ...ballot('yes', 'yes', 'no'), nonsense: 'yes' } }).error, 'only motions on the table can be voted on');
+    ok(g.act('a', { type: 'ready', ready: true }).ok && g.act('a', { type: 'vote', ballot: ballot('yes', 'yes', 'no') }).ok, 'a ballot can be cast after ending your year');
+    ok(/already/.test(g.act('a', { type: 'vote', ballot: ballot('no', 'no', 'no') }).error || ''), 'a ballot is cast once and cannot be changed');
+    g.act('b', { type: 'vote', ballot: ballot('yes', 'no', 'no') });
+    const bv = g.viewFor('b').summit;
+    ok(bv.voted === 2 && bv.voters === 3 && bv.myBallot[m2] === 'no' && !JSON.stringify(g.viewFor('c')).includes('"votes"'), 'everyone sees how many have voted, never how');
+    for (const x of ['a', 'b', 'c']) g.act(x, { type: 'ready', ready: true });
+    ok(!g.summit && g.laws.includes(m1) && !g.laws.includes(m2) && !g.laws.includes(m3), 'a motion passes with more Yes than No; a tie fails');
+    const r0 = g.summits[0].results;
+    ok(r0[0].yes === 2 && r0[0].abstain === 1 && r0.every(r => !('votes' in r)), 'only the totals are kept: the ballot stays secret forever');
+    ok(!JSON.stringify(g).includes(`"${c.id}":{"${m1}"`), 'not even the saved game remembers who voted how');
+    ok(g.viewFor('a').nextSummit === 10, 'the next summit is 5 years later');
+
+    // each passed motion changes the rules for everyone
+    const fresh = () => new Game([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }]);
+    const h = fresh(), u = id => UPGRADES.find(x => x.id === id);
+    h.laws = ['carbontax', 'tightcap', 'greentech', 'education'];
+    ok(h.carbonFee() === 40 && h.allowance() === 45, 'carbon tax and tighter cap: fee 40, allowance 15 lower');
+    ok(h.costOf(u('solar')) === 1050 && h.costOf(u('schools')) === 720 && h.costOf(u('roads')) === 1500, 'summit discounts on clean energy, schools and clinics only');
+    h.countries[0].gold = 99999; h.countries[0].stock.copper = 100;
+    h.act('a', { type: 'build', id: 'solar' });
+    ok(h.countries[0].gold === 99999 - 1050, 'building charges the discounted price');
+    const w = fresh(), base = w.living(w.countries[0]), prodBase = w.production(w.countries[0]);
+    w.laws = ['workweek'];
+    ok(w.living(w.countries[0]) === base + 3 && w.production(w.countries[0]).agri < prodBase.agri, 'a shorter work week: better living, less output');
+    w.laws = ['mining'];
+    const spec = w.countries.find(x => x.spec !== 'agri');
+    w.laws = []; const before = w.production(spec)[spec.spec]; w.laws = ['mining'];
+    ok(w.production(spec)[spec.spec] < before * 0.81, 'the mining moratorium cuts mining 20%');
+    const l = fresh(); l.laws = ['levy', 'relief'];
+    const gold0 = l.countries.map(x => x.gold); l.resolveYear();
+    ok(l.countries.every(x => x.contributed >= 150 && x.lastReport.levy === 150 && x.lastReport.relief === 60), 'the climate levy and relief pact are paid every year');
+    const d = { cost: 1000, paid: 0, collapse: 0 };
+    ok(l.disasterLeft(d) === 600, 'the relief pact makes disasters 40% cheaper to fix');
+    const o = fresh(); o.laws = ['openbooks']; o.countries[1].contributed = 321;
+    ok(o.viewFor('a').countries[1].gifts === 321 && fresh().viewFor('a').countries[1].gifts === null, 'Open Books makes every gift public');
+    const q = new Game([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }], { years: 15 });
+    ok([5, 10].every(y => q.isSummitYear(y)) && !q.isSummitYear(15), 'a 15-year game has summits in years 5 and 10');
+    const old = Game.fromJSON(JSON.parse(JSON.stringify({ ...JSON.parse(JSON.stringify(fresh())), laws: undefined, summits: undefined, summit: undefined })));
+    ok(Array.isArray(old.laws) && old.summit === null && old.carbonFee() === 25, 'games saved before the summit still load');
+    const stale = { ...JSON.parse(JSON.stringify(fresh())), laws: undefined, summits: undefined, summit: undefined }; stale.year = 10;
+    const re = Game.fromJSON(JSON.parse(JSON.stringify(stale)));
+    ok(re.summit?.year === 10 && re.summit.motions.length === 3 && re.nextSummit() === 15, 'an old save stuck in a summit year gets its vote when it loads');
+    ok(Game.fromJSON(JSON.parse(JSON.stringify(re))).summit.motions.join() === re.summit.motions.join(), 'and loading it again keeps the same summit');
+    ok(fresh().nextSummit() === 5, 'in year 1 the next summit is year 5');
   }
 
   // --- the close-up's district layout: the same for everyone, joined up by road ---

@@ -1,6 +1,6 @@
 // Computer rulers for solo games. They play by the same rules as people, through game.act(),
 // and only see what a player could see (they never peek at the human's stores).
-import { RES, RULES as R, UPGRADE } from '../shared/rules.js';
+import { RES, RULES as R, UPGRADE, MOTION } from '../shared/rules.js';
 
 export const BOT_PROFILES = [
   { name: 'Queen Ysolde', style: 'steward',  give: 0.22, margin: 0.92, ally: 0.8,
@@ -61,10 +61,43 @@ export const wantsTrade = (...a) => judgeTrade(...a).ok;
 
 function chat(game, c, text) { game.act(c.playerId, { type: 'chat', channel: 'public', text }); }
 
+// How keen each kind of ruler is on each summit motion (the chance it votes yes)
+const SUMMIT_TASTE = {
+  steward:  { carbontax: 0.9, tightcap: 0.8, greentech: 0.95, levy: 0.85, relief: 0.8, education: 0.9, industry: 0.1, workweek: 0.6, mining: 0.7, openbooks: 0.9 },
+  hoarder:  { carbontax: 0.15, tightcap: 0.2, greentech: 0.7, levy: 0.05, relief: 0.3, education: 0.6, industry: 0.9, workweek: 0.3, mining: 0.2, openbooks: 0.05 },
+  merchant: { carbontax: 0.35, tightcap: 0.3, greentech: 0.8, levy: 0.3, relief: 0.6, education: 0.7, industry: 0.7, workweek: 0.4, mining: 0.3, openbooks: 0.5 },
+  builder:  { carbontax: 0.55, tightcap: 0.5, greentech: 0.9, levy: 0.5, relief: 0.7, education: 0.95, industry: 0.4, workweek: 0.7, mining: 0.5, openbooks: 0.6 },
+};
+/** Vote at the Global Summit by temperament, then by self-interest, and sometimes say so. */
+function summitVote(game, c, profile) {
+  const s = game.summit;
+  if (!s || s.year !== game.year || s.votes[c.id]) return;
+  const rng = Math.random, said = [], ballot = {};
+  for (const id of s.motions) {
+    let p = SUMMIT_TASTE[profile.style]?.[id] ?? 0.5;
+    if ((id === 'carbontax' || id === 'tightcap') && c.lastCo2 > game.allowance()) p -= 0.25;   // it would pay more
+    if (id === 'mining' && c.spec !== 'agri') p -= 0.35;                                          // its own mines
+    if (id === 'industry' && game.warming >= 45) p -= 0.3;                                         // even hoarders get scared
+    const vote = rng() < p ? 'yes' : 'no';
+    ballot[id] = vote;
+    said.push([id, vote, Math.abs(p - 0.5)]);
+  }
+  game.act(c.playerId, { type: 'vote', ballot });
+  if (rng() < 0.6) {
+    let [id, vote] = said.sort((a, b) => b[2] - a[2])[0];
+    if (profile.style === 'hoarder' && rng() < 0.5) vote = vote === 'yes' ? 'no' : 'yes';   // the ballot is secret: a hoarder may say one thing and do another
+    const name = MOTION[id].name;
+    chat(game, c, pick(rng, vote === 'yes'
+      ? [`${c.name} will vote for the ${name}.`, `The ${name} has our support. I hope it has yours.`]
+      : [`${c.name} votes against the ${name}.`, `The ${name}? Not while I rule ${c.name}.`]));
+  }
+}
+
 /** One bot's whole year. Returns nothing; everything goes through game.act. */
 export function botTurn(game, c, profile, human) {
   const rng = Math.random;
   const act = a => game.act(c.playerId, a);
+  summitVote(game, c, profile);
   // withdraw last year's unanswered offers
   for (const t of game.trades) if (t.from === c.id && t.status === 'pending' && t.year < game.year) act({ type: 'cancelTrade', id: t.id });
 
@@ -106,7 +139,7 @@ export function botTurn(game, c, profile, human) {
   for (const id of profile.build) {
     if (c.upgrades.includes(id)) continue;
     const u = UPGRADE[id];
-    if (c.gold - u.cost < RESERVE * 1.5) break;
+    if (c.gold - game.costOf(u) < RESERVE * 1.5) break;
     // buy whatever materials are missing, from the other rulers first
     let short = false;
     for (const [r, need] of Object.entries(u.mat || {})) {

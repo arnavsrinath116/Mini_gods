@@ -16,11 +16,26 @@ const TOP = 110;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const OPEN_SEA = [48, 104, 128];              // the sea away from your coast
-const FOREIGN_GRASS = [112, 132, 86];         // other nations' land: drawn plainer, so yours stands out
+const CLEAN_SEA = [38, 104, 138];             // the open sea when the water is clean
+let OPEN_SEA = CLEAN_SEA;                      // the sea away from your coast: murky green-brown when the water is dirty
+let SHALLOW = [156, 214, 204];                 // the light shallows by the shore: pale khaki when the water is dirty
+let seaMurk = -1;                              // 0 clean … 1 sludge
+/** Tint the whole sea by your water quality. The game starts at 30: a murky, olive sea. */
+function setSeaQuality(w) {
+  const m = clamp((62 - w) / 50, 0, 1);
+  if (Math.abs(m - seaMurk) < 0.01) return;
+  seaMurk = m;
+  OPEN_SEA = mixc(CLEAN_SEA, [64, 80, 58], m);
+  SHALLOW = mixc([156, 214, 204], [146, 146, 104], m);
+  seaPat = null;
+}
+const FOREIGN_GRASS = [128, 140, 86];         // other nations' land: drawn plainer, so yours stands out; everyone starts worn and dusty
 const FOREIGN_STATE = { env: { land: 55 }, civ: 30 };
 const TOWN_MAX = 6;                           // an ally's town reaches at most this many tiles from its capital
-const landColour = l => (l < 50 ? mixc([146, 120, 80], [128, 146, 84], (l - 5) / 45) : mixc([128, 146, 84], [86, 166, 80], (l - 50) / 40));
+const ramp = (stops, x) => { let i = 0; while (i < stops.length - 2 && x > stops[i + 1][0]) i++; const [a, ca] = stops[i], [b, cb] = stops[i + 1]; return mixc(ca, cb, (x - a) / (b - a)); };
+// land: dusty brown when ruined, a fresh dry green at the start (about 30), lush when clean
+// dirty land is dusty brown and bare, the starting 30 a tired olive, clean land a lush green
+const landColour = l => ramp([[0, [152, 122, 84]], [18, [150, 134, 86]], [32, [138, 148, 84]], [55, [106, 172, 80]], [90, [86, 184, 86]]], l);
 const mixc = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * clamp(t, 0, 1)));
 const rgb = (c, k = 1) => `rgb(${Math.round(c[0] * k)},${Math.round(c[1] * k)},${Math.round(c[2] * k)})`;
 // a well-mixed hash: neighbouring tiles get unrelated values (a weaker one left trees in stripes)
@@ -44,6 +59,9 @@ function loadSet(atlas, prefix) {
     })));
   }).then(() => {
     set.ready = Object.keys(set.atlas?.looks || {}).every(l => set.img[l]);
+    // how many of each kind the sheets hold (house-0 … house-11), so new renders need no code change
+    set.count = {};
+    for (const key of Object.keys(set.atlas?.looks?.good || {})) { const m = key.match(/^([a-z]+)-(\d+)$/); if (m) set.count[m[1]] = Math.max(set.count[m[1]] || 0, +m[2] + 1); }
     for (const v of VIEWS) v.dirty = true;
   }).catch(() => {});
   return set;
@@ -51,10 +69,11 @@ function loadSet(atlas, prefix) {
 const SPRITES = loadSet('atlas.json', ''), TOP_SPRITES = loadSet('atlas-top.json', 'top-');
 const TS = 16;
 /** How much of the close-up's width the side panel covers (it sits over the scene on a wide screen). */
-export const ISLE_PANEL = w => (w > 1000 ? 452 : 0);                 // the world map: px per tile, seen from straight above
+export const ISLE_PANEL = w => (w > 1000 ? (w > 1600 ? 420 : 380) + 32 : 0);                 // the world map: px per tile, seen from straight above
 
 /** How a town looks at these living conditions: run-down, tidy or thriving. */
-export const LOOKS = [[0, 'dirty', 'Run-down'], [40, 'good', 'Tidy'], [70, 'verygood', 'Thriving']];
+// every nation starts Tidy (living about 23); Run-down is what neglect looks like, Thriving what good living (60+) earns
+export const LOOKS = [[0, 'dirty', 'Run-down'], [18, 'good', 'Tidy'], [60, 'verygood', 'Thriving']];
 export function townLook(living) { let i = 0; while (i + 1 < LOOKS.length && living >= LOOKS[i + 1][0]) i++; return { id: LOOKS[i][1], name: LOOKS[i][2], next: LOOKS[i + 1] || null }; }
 
 /** Civilization progress 0–100 and its age name, from what a player can see about their own island. */
@@ -201,7 +220,9 @@ export class IslandView {
     const grass = landColour(env.land);
     const drought = st.disaster?.type === 'drought';
     const grassC = drought ? mixc(grass, [196, 170, 100], 0.55) : grass;
-    let waterC = env.water < 50 ? mixc([92, 94, 58], [60, 112, 120], (env.water - 5) / 45) : mixc([60, 112, 120], [38, 154, 192], (env.water - 50) / 40);
+    // water: brown sludge when badly polluted, the starting 30 a murky olive, clean water a clear turquoise
+    let waterC = ramp([[0, [62, 62, 38]], [15, [80, 84, 50]], [30, [94, 104, 70]], [45, [76, 124, 116]], [62, [40, 148, 178]], [90, [30, 170, 206]]], env.water);
+    setSeaQuality(env.water);
     if (st.disaster?.type === 'waterpol' || st.disaster?.type === 'spill') waterC = mixc(waterC, [70, 74, 52], 0.5);
     const sand = [214, 196, 146];
 
@@ -209,9 +230,12 @@ export class IslandView {
     const obj = new Map();
     const popShare = clamp(st.pop / st.popCap, 0, 1);
     const nHouses = Math.round(sh.cityFree.length * clamp(0.25 + popShare * 1.25, 0.2, 1));
+    // towers rise from the middle of town; the very middle gets the skyscrapers
+    const tall = this.tall = new Set(), nTowers = st.civ > 45 ? Math.floor(nHouses * (st.civ - 40) / 90) : 0;
     sh.cityFree.slice(0, nHouses).forEach((k, n) => {
-      const tower = st.civ > 45 && n < nHouses * (st.civ - 40) / 90;
+      const tower = n < nTowers;
       obj.set(k, tower ? 'tower' : st.civ > 22 ? 'house' : 'hut');
+      if (tower && n < nTowers * 0.4) tall.add(k);
     });
     const lu = st.landUse;
     const mineTypes = [];
@@ -263,7 +287,7 @@ export class IslandView {
       if (!info || !order) continue;
       const n = Math.min(order.length, Math.round(6 + info.pop / 1000 * 22));
       const towers = clamp((info.built - 4) / 10, 0, 0.6);
-      order.forEach((k, idx) => { if (idx < n) allyObj.set(k, idx < n * towers ? 'tower' : info.built >= 2 ? 'house' : 'hut'); });
+      order.forEach((k, idx) => { if (idx < n) allyObj.set(k, idx < n * towers ? 'tower' : info.built >= 2 ? 'house' : 'hut'); if (idx < n * towers * 0.35) tall.add(k); });
     }
     /** A neighbour's tile: its ground colour, and the piece on it with the state and look to draw it in. */
     const foreignTile = k => {
@@ -291,60 +315,117 @@ export class IslandView {
     const g = b.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
     g.imageSmoothingQuality = 'high';
     const { obj, roadSet, paved, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile, has } = this.plan();
-    this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null;
+    this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null; this.slicks = [];
+    const oil = slickRate(env.water, st);
     const isLand = (a, c) => a >= 0 && c >= 0 && a < N && c < N && sh.anyLand[c * N + a];
-
+    // Three passes, back to front within each: the water; the ground (cliffs, grass, roads) on a layer of
+    // its own, so a fine grain can be laid over the land alone; then everything that stands on it.
+    const lay = this.groundLayer ||= document.createElement('canvas');
+    if (lay.width !== b.width || lay.height !== b.height) { lay.width = b.width; lay.height = b.height; }
+    const lg = lay.getContext('2d'); lg.setTransform(1, 0, 0, 1, 0, 0); lg.clearRect(0, 0, lay.width, lay.height);
+    lg.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
+    const order = [];
     for (let d = 0; d < 2 * N - 1; d++) {
       for (let i = Math.max(0, d - N + 1); i <= Math.min(N - 1, d); i++) {
-        const j = d - i, k = j * N + i;
-        const p = this.pos(k);
-        // only what lands in the view
-        if (p.x < cr.x - TW || p.x > cr.x + cr.w + TW || p.y < cr.y - TH * 2 || p.y > cr.y + cr.h + TH * 2) continue;
-        if (!sh.anyLand[k]) {
-          // your coast's water shows your water quality: pale and shallow at the shore, deepening as it
-          // goes out, and fading into the open sea drawn under the whole scene
-          const dl = sh.toLand[k], fade = clamp(1 - (dl - 3) / 5, 0, 1);
-          if (fade <= 0) continue;
-          const shallow = dl === 1 ? 0.42 : dl === 2 ? 0.2 : dl === 3 ? 0.07 : 0;
-          const c = mixc(mixc(waterC, OPEN_SEA, (dl - 2) / 7), [156, 214, 204], shallow);
-          g.globalAlpha = fade;
-          diamond(g, p.x, p.y + 2, fade < 1 ? TW : TW + 0.6, fade < 1 ? TH : TH + 0.3, rgb(c, 0.97 + hash2(i, j, 3) * 0.03));   // no overlap where faded: it would show as seams
-          g.globalAlpha = 1;
-          if (dl === 1) shoreFoam(g, p.x, p.y + 2, [isLand(i + 1, j), isLand(i - 1, j), isLand(i, j + 1), isLand(i, j - 1)], false);
-          if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, p.x, p.y + 2, k, false);
-          if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, p.x, p.y + 2, k, 2, true);
-          else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: p.x, y: p.y + 2, ph: hash2(i, j, 11) * 6 });
-          continue;
-        }
-        // ground column
-        const h = sh.height[k];
-        const coastal = sh.toWater[k] === 1;
-        const theirs = !sh.land[k];
-        const ft = theirs ? foreignTile(k) : null;
-        const ground = ft ? ft.ground : grassC;
-        let top = coastal ? mixc(ground, sand, 0.55) : ground;
-        if (flood && coastal && !theirs) top = mixc(top, waterC, 0.6);
-        const nb = (a, b) => (a < 0 || b < 0 || a >= N || b >= N) ? 0 : sh.height[b * N + a];
-        const hr = nb(i + 1, j), hl = nb(i, j + 1);
-        const soil = [132, 104, 74];
-        if (h > hl) quad(g, p.x - TW / 2, p.y, p.x, p.y + TH / 2, p.x, p.y + TH / 2 + (h - hl) * HZ + (hl ? 0 : 3), p.x - TW / 2, p.y + (h - hl) * HZ + (hl ? 0 : 3), rgb(soil, 0.82));
-        if (h > hr) quad(g, p.x, p.y + TH / 2, p.x + TW / 2, p.y, p.x + TW / 2, p.y + (h - hr) * HZ + (hr ? 0 : 3), p.x, p.y + TH / 2 + (h - hr) * HZ + (hr ? 0 : 3), rgb(soil, 0.62));
-        diamond(g, p.x, p.y, TW, TH, rgb(top, 0.94 + hash2(i, j, 5) * 0.08));
-        if (ft) {
-          this.polarNow = ft.f.polar;
-          this.drawObject(g, ft.what, p, k, ft.st, ft.look);
-          this.polarNow = null;
-          continue;
-        }
-        if (roadSet.has(k)) roadIso(g, p, roadLinks(roadSet, N, k), paved, sh.district[k] === D.capital || sh.district[k] === D.town);
-        this.drawObject(g, obj.get(k), p, k, st, look);
-        if (litterSet.has(k)) specks(g, p.x, p.y, k, obj.has(k) ? 3 : 5, false, obj.has(k));
+        const j = d - i, k = j * N + i, p = this.pos(k);
+        if (p.x < cr.x - TW || p.x > cr.x + cr.w + TW || p.y < cr.y - TH * 2 || p.y > cr.y + cr.h + TH * 3) continue;
+        order.push(k);
       }
+    }
+    const fts = new Map();
+    // your coast's water shows your water quality: pale and shallow at the shore, deepening as it goes
+    // out, and fading into the open sea drawn under the whole scene. One smooth painting in tile space,
+    // laid down at the view's angle, so the shallows shade off evenly instead of tile by tile.
+    g.save(); g.transform(TW / 2, TH / 2, -TW / 2, TH / 2, this.W / 2, TOP + TH / 2 + 2); g.imageSmoothingQuality = 'high';
+    g.drawImage(this.isoWater(waterC), -0.5, -0.5, N, N); g.restore();
+    for (const k of order) {
+      const i = k % N, j = (k / N) | 0, p = this.pos(k);
+      if (!sh.anyLand[k]) {
+        const dl = sh.toLand[k], fade = clamp(1 - (dl - 3) / 5, 0, 1);
+        if (dl >= 3 && dl <= 7 && hash2(i, j, 77) < oil * 0.03 && this.slicks.length < 28) this.slicks.push(slick(p.x, p.y + 2, k, TW * 0.9));
+        if (fade <= 0) continue;
+        const c = mixc(mixc(waterC, OPEN_SEA, (dl - 2) / 7), SHALLOW, dl === 1 ? 0.42 : dl === 2 ? 0.2 : 0.07);
+        if (dl <= 3) ripplesIso(g, p.x, p.y + 2, k, c, fade);
+        if (dl === 1) shoreFoam(g, p.x, p.y + 2, [isLand(i + 1, j), isLand(i - 1, j), isLand(i, j + 1), isLand(i, j - 1)], false);
+        if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, p.x, p.y + 2, k, false);
+        if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, p.x, p.y + 2, k, 2, true);
+        else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: p.x, y: p.y + 2, ph: hash2(i, j, 11) * 6 });
+        continue;
+      }
+      // ground column
+      const h = sh.height[k];
+      const coastal = sh.toWater[k] === 1;
+      const theirs = !sh.land[k];
+      const ft = theirs ? foreignTile(k) : null;
+      if (ft) fts.set(k, ft);
+      const ground = ft ? ft.ground : grassC;
+      // patches: the land is never one flat colour, but drier and lusher in broad, soft swathes
+      let top = mixc(ground, [176, 164, 96], vnoise(i / 6, j / 6, 23) * 0.22);
+      top = top.map(v => v * (0.95 + vnoise(i / 3.5, j / 3.5, 17) * 0.1));
+      if (coastal) top = mixc(top, sand, 0.55);
+      if (flood && coastal && !theirs) top = mixc(top, waterC, 0.6);
+      const nb = (a, b) => (a < 0 || b < 0 || a >= N || b >= N) ? 0 : sh.height[b * N + a];
+      const hr = nb(i + 1, j), hl = nb(i, j + 1);
+      const soil = [132, 104, 74];
+      if (h > hl) { quad(lg, p.x - TW / 2, p.y, p.x, p.y + TH / 2, p.x, p.y + TH / 2 + (h - hl) * HZ + (hl ? 0 : 3), p.x - TW / 2, p.y + (h - hl) * HZ + (hl ? 0 : 3), rgb(soil, 0.82)); strata(lg, p.x - TW / 2, p.y, p.x, p.y + TH / 2, (h - hl) * HZ + (hl ? 0 : 3), soil, 0.82); }
+      if (h > hr) { quad(lg, p.x, p.y + TH / 2, p.x + TW / 2, p.y, p.x + TW / 2, p.y + (h - hr) * HZ + (hr ? 0 : 3), p.x, p.y + TH / 2 + (h - hr) * HZ + (hr ? 0 : 3), rgb(soil, 0.62)); strata(lg, p.x, p.y + TH / 2, p.x + TW / 2, p.y, (h - hr) * HZ + (hr ? 0 : 3), soil, 0.62); }
+      diamond(lg, p.x, p.y, TW + 0.5, TH + 0.25, rgb(top, 0.95 + hash2(i, j, 5) * 0.06));
+      // a lit rim along the top edges of a rise, so the terraces read
+      if (h > nb(i - 1, j) || h > nb(i, j - 1)) { lg.strokeStyle = rgb(top, 1.12); lg.lineWidth = 0.6; lg.beginPath(); if (h > nb(i - 1, j)) { lg.moveTo(p.x - TW / 2, p.y); lg.lineTo(p.x, p.y - TH / 2); } if (h > nb(i, j - 1)) { lg.moveTo(p.x, p.y - TH / 2); lg.lineTo(p.x + TW / 2, p.y); } lg.stroke(); }
+      const road = !theirs && roadSet.has(k);
+      if (!road && !(obj.get(k) || '').startsWith('field')) grassTufts(lg, p.x, p.y, k, top, coastal);
+      if (road) roadIso(lg, p, roadLinks(roadSet, N, k), paved, sh.district[k] === D.capital || sh.district[k] === D.town);
+    }
+    // the grain: a fine mottle over the land only, so the ground reads as grass and earth, not flat paint
+    lg.save(); lg.setTransform(1, 0, 0, 1, 0, 0); lg.globalCompositeOperation = 'source-atop';
+    const pat = lg.createPattern(GRAIN(), 'repeat'); pat.setTransform?.(new DOMMatrix([dpr * 0.3, 0, 0, dpr * 0.3, -cr.x * dpr, -cr.y * dpr]));
+    lg.globalAlpha = 0.55; lg.fillStyle = pat; lg.fillRect(0, 0, lay.width, lay.height);
+    lg.restore();
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(lay, 0, 0); g.restore();
+    // what stands on the land
+    const decor = look === 'dirty' ? ['rocks', 'stump', 'grass', 'rocks'] : look === 'verygood' ? ['flowers', 'bush', 'grass', 'flowers'] : ['grass', 'bush', 'flowers', 'rocks'];
+    for (const k of order) {
+      if (!sh.anyLand[k]) continue;
+      const i = k % N, j = (k / N) | 0, p = this.pos(k), ft = fts.get(k);
+      if (ft) {
+        this.polarNow = ft.f.polar;
+        this.drawObject(g, ft.what, p, k, ft.st, ft.look);
+        this.polarNow = null;
+        continue;
+      }
+      const what = obj.get(k);
+      if (!what && !roadSet.has(k) && hash2(i, j, 61) < (sh.toWater[k] === 1 ? 0.22 : 0.3)) {
+        // the odd bush, tuft, rock or bed of flowers on open ground, set off the tile's middle
+        const key = sh.toWater[k] === 1 ? (hash2(i, j, 63) < 0.6 ? 'rocks' : 'grass') : decor[(hash2(i, j, 62) * decor.length) | 0];
+        const u = hash2(i, j, 64) - 0.5, v = hash2(i, j, 65) - 0.5;
+        this.spriteAt(g, key, p.x + (u - v) * TW * 0.3, p.y + (u + v) * TH * 0.3, look);
+      }
+      this.drawObject(g, what, p, k, st, look);
+      if (litterSet.has(k)) specks(g, p.x, p.y, k, obj.has(k) ? 3 : 5, false, obj.has(k));
     }
     if (st.disaster?.type === 'wildfire') {
       for (const k of sh.rural.slice(0, 6)) this.fires.push(this.pos(k));
     }
     this.dirty = false;
+  }
+
+  /** The water round the island in these colours, as a canvas in tile space (R px a tile), made once per colour. */
+  isoWater(waterC) {
+    const sh = this.shape, N = this.N, sig = this.key + '|' + waterC + '|' + OPEN_SEA;
+    if (this.waterCache?.sig === sig) return this.waterCache.c;
+    const R = 6, S = N * R, c = document.createElement('canvas'); c.width = c.height = S;
+    const q = c.getContext('2d'), im = q.createImageData(S, S), at = (i, j) => Math.min(9, sh.toAny[clamp(j, 0, N - 1) * N + clamp(i, 0, N - 1)]);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const fx = (x + 0.5) / R - 0.5, fy = (y + 0.5) / R - 0.5, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+      const a = at(i, j), b = at(i + 1, j), cc = at(i, j + 1), d = at(i + 1, j + 1);
+      const dl = Math.max(0.6, a + (b - a) * u + (cc - a) * v + (a - b - cc + d) * u * v) + (vnoise(fx / 2.5, fy / 2.5, 7) - 0.5) * 0.5;
+      const fade = clamp(1 - (dl - 3) / 5, 0, 1); if (fade <= 0) continue;
+      const col = mixc(mixc(waterC, OPEN_SEA, (dl - 2) / 7), SHALLOW, clamp((2.6 - dl) / 1.8, 0, 1) * 0.45);
+      const o = (y * S + x) * 4; im.data[o] = col[0]; im.data[o + 1] = col[1]; im.data[o + 2] = col[2]; im.data[o + 3] = Math.round(fade * 255);
+    }
+    q.putImageData(im, 0, 0);
+    this.waterCache = { sig, c };
+    return c;
   }
 
   /** Where the close-up opens: your island in the clear band between the title and the dock, left of
@@ -355,7 +436,7 @@ export class IslandView {
     for (let k = 0; k < this.N * this.N; k++) if (sh.land[k]) { const q = this.pos(k); x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
     x0 -= TW * 0.7; x1 += TW * 0.7; y0 -= 36; y1 += TH * 1.5;
     const sw = this.cssW(), shh = this.cssH(), A = sw / Math.max(1, shh);
-    const BAND_TOP = 0.24, BAND = 0.6, SIDE = 0.9;
+    const BAND_TOP = this.inset ? this.inset.t / shh + 0.01 : 0.24, BAND = this.inset ? 1 - BAND_TOP - this.inset.b / shh - 0.02 : 0.6, SIDE = 0.95;
     const f = ISLE_PANEL(sw) / sw;
     const w = Math.max((x1 - x0) / SIDE / (1 - f), (y1 - y0) / BAND * A), h = w / A;
     const x = (x0 + x1) / 2 - w * (1 - f) / 2, y = y0 - h * BAND_TOP - (h * BAND - (y1 - y0)) / 2;
@@ -364,7 +445,7 @@ export class IslandView {
     const cx = x + w / 2, cy = y + h / 2;
     this.bounds = { x0: Math.min(x0, cx), x1: Math.max(x1, cx), y0: Math.min(y0, cy), y1: Math.max(y1, cy) };
     // in close enough to see people in the streets, but never past what the sprites hold sharply
-    this.fitW = w; this.maxW = w * 1.3; this.minW = Math.max(w / 6, this.canvasSize()[0] / 5.2);
+    this.fitW = w; this.maxW = w * 1.3; this.minW = Math.max(w / 9, this.canvasSize()[0] / 9.5);
     return { cx, cy, w };
   }
   /** Back over your own island, as it opens. */
@@ -372,10 +453,8 @@ export class IslandView {
 
   /** One piece from the sprite sheets; false if there is none to draw (the shapes below step in). */
   sprite(g, what, p, k, look) {
-    const r = hash2(k, 1, 77), A = this.set.atlas;
-    const key = what === 'tree' ? ((this.polarNow ?? this.shape.polar) ? 'pine-' + (r < 0.5 ? 0 : 1) : 'tree-' + Math.floor(r * 4))
-      : what === 'house' ? 'house-' + Math.floor(r * 6) : what === 'hut' ? 'hut-' + Math.floor(r * 3)
-      : what === 'tower' ? 'tower-' + Math.floor(r * 6) : what === 'field' ? 'field-' + (r < 0.55 ? 0 : 1) : what;
+    const r = hash2(k, 1, 77), A = this.set.atlas, C = this.set.count || {}, n = kind => C[kind] || 1;
+    const key = this.pieceKey(what, k, r, n);
     const e = A.looks[look]?.[key];
     if (!e) return false;
     const s = A.ss / this.pieceScale(what), x0 = p.x - e.ax / s, y0 = p.y - e.ay / s;
@@ -388,6 +467,33 @@ export class IslandView {
   }
 
   pieceScale() { return 1; }
+
+  /** Which sheet piece stands for `what` on tile k: a variety of each, skyscrapers in the middle of town, palms on warm shores. */
+  pieceKey(what, k, r, n) {
+    const sh = this.shape;
+    if (what === 'tree') {
+      if (this.polarNow ?? sh.polar) return 'pine-' + Math.floor(r * n('pine'));
+      const shore = sh.toWater?.[k] === 1 || (sh.toWater?.[k] === 2 && hash2(k, 3, 19) < 0.4);
+      if (shore && this.set.count?.palm && hash2(k, 9, 5) < 0.75) return 'palm-' + Math.floor(r * n('palm'));
+      return 'tree-' + Math.floor(r * n('tree'));
+    }
+    if (what === 'tower') {
+      const all = Array.from({ length: n('tower') }, (_, m) => m), SKY = [2, 3, 4, 5, 13].filter(m => m < all.length);
+      const pool = this.tall?.has(k) && SKY.length ? SKY : all.filter(m => !SKY.includes(m));
+      return 'tower-' + (pool.length ? pool[Math.floor(r * pool.length)] : Math.floor(r * all.length));
+    }
+    if (what === 'house' || what === 'hut' || what === 'field') return what + '-' + Math.floor(r * n(what));
+    return what;
+  }
+
+  /** A loose piece from the sheets (a lamp, a bench, a bush) standing at view point (x, y). False if the sheets aren't in. */
+  spriteAt(g, key, x, y, look = 'good', scale = 1) {
+    const A = this.set.atlas, e = this.set.ready && A?.looks[look]?.[key];
+    if (!e) return false;
+    const s = A.ss / scale;
+    g.drawImage(this.set.img[look], e.x, e.y, e.w, e.h, x - e.ax / s, y - e.ay / s, e.w / s, e.h / s);
+    return true;
+  }
 
   /** Paint the piece on tile k again, over whatever moves behind it (the city layer's painter's order). No smoke or blades are added. */
   redrawPiece(g, k) {
@@ -434,9 +540,15 @@ export class IslandView {
 
   drawObject(g, what, p, k, st, look = 'good') {
     if (!what) return;
-    if (what === 'plaza') return plazaIso(g, p.x, p.y, look);
+    if (what === 'plaza') {
+      plazaIso(g, p.x, p.y, look);
+      // café tables under umbrellas, and planters, once the town is doing well
+      if (look !== 'dirty' && this.set.ready) for (const [fi, fj, key] of [[-0.3, 0.05, 'parasol'], [0.05, 0.3, 'parasol'], [0.34, -0.34, 'planter'], [-0.34, 0.34, 'planter']]) this.spriteAt(g, key, p.x + (fi - fj) * TW / 2, p.y + (fi + fj) * TH / 2, look);
+      return;
+    }
     if (what === 'park') {
-      parkIso(g, p.x, p.y, look);
+      parkIso(g, p.x, p.y, look, this.set.ready);
+      if (this.set.ready) { this.spriteAt(g, 'bench', p.x + (0.1 + 0.22) * TW / 2, p.y + (0.1 - 0.22) * TH / 2, look); this.spriteAt(g, 'lamp', p.x - 0.3 * TW / 2, p.y - 0.62 * TH / 2, look); if (look !== 'dirty') this.spriteAt(g, 'flowers', p.x + 0.35 * TW / 2, p.y + 0.5 * TH / 2, look); }
       // two trees and the lawn between them
       const save = this.emit;
       for (const [fi, fj, n] of [[-0.24, -0.2, 3], [0.22, 0.16, 5]]) this.drawObject(g, 'tree', { x: p.x + (fi - fj) * TW / 2, y: p.y + (fi + fj) * TH / 2 }, k + n, st, look);
@@ -500,7 +612,7 @@ export class IslandView {
   tileSize() { return TW * 0.7; }
   cloudOffset() { return [0, -95]; }                                         // a cloud floats straight up from its shadow
   // close-up clouds thin away as you go in, so they never sit over the streets you are looking at
-  cloudAlpha() { return clamp(0.3 - (this.zoom() - 1) * 0.14, 0, 0.3); }
+  cloudAlpha() { return clamp(0.2 - (this.zoom() - 1) * 0.12, 0, 0.2); }
 
   initAmbient() {
     const sh = this.shape, N = this.N, rnd = mulberry32(hashSeed(this.key + '|amb'));
@@ -542,7 +654,8 @@ export class IslandView {
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) dt = 0;
     // surf: a pale line that laps in and out along the coast
     g.lineCap = 'round';
-    A.surf.forEach((list, ph) => {
+    if (this.drawSurf?.(g, t)) { /* the world map laps its smooth shoreline instead */ }
+    else A.surf.forEach((list, ph) => {
       const w = 0.5 + 0.5 * Math.sin(t * 1.25 + ph * 1.57), d = 0.05 + 0.16 * w;
       g.strokeStyle = `rgba(240, 248, 244, ${0.16 + 0.34 * (1 - w)})`; g.lineWidth = ts * 0.075;
       g.beginPath();
@@ -693,7 +806,7 @@ export class IslandView {
   canvasSize() { return [Math.round(this.cssW() * this.sdpr()), Math.round(this.cssH() * this.sdpr())]; }
   // the base holds a margin round the view, so a short pan shows no edge; it is redrawn once you stop moving
   frameIsland() { const V = this.viewRect(), m = 0.18; return { x: V.x - V.w * m, y: V.y - V.h * m, w: V.w * (1 + 2 * m), h: V.h * (1 + 2 * m) }; }
-  baseScale() { return Math.min(6, this.viewScale()); }
+  baseScale() { return Math.min(11, this.viewScale()); }
 
   /** Map coordinates (the world map's own pixels) to world-view pixels, and to the screen. */
   mapToWorld(mx, my) {
@@ -797,7 +910,7 @@ export class IslandView {
     if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
     const g = this.ctx; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cw, ch);
     // the close-up's island stands alone in open sea, under a hazy horizon
-    if (!this.shape.world) openSea(g, cw, ch, this.t, this.zoom());
+    if (!this.shape.world) openSea(g, cw, ch, this.t, this.zoom(), this.smog || 0);
     g.imageSmoothingQuality = 'high';
     const st = this.state;
     g.filter = st.alive || this.shape.world ? 'none' : 'grayscale(1) brightness(0.7)';
@@ -807,6 +920,7 @@ export class IslandView {
     g.filter = 'none';
     g.setTransform(k, 0, 0, k, -V.x * k, -V.y * k);
     const t = this.t;
+    if (this.slicks?.length) drawSlicks(g, this.slicks, this.t, !this.shape.world);
     this.ambientLow(g, dt, V);
     // water sparkles
     for (const s of this.sparkles) { const a = Math.max(0, Math.sin(t * 1.6 + s.ph)); if (a > 0.2) { g.fillStyle = `rgba(255,255,255,${(a - 0.2) * 0.55})`; g.fillRect(s.x - 2, s.y, 4, 1); } }
@@ -843,17 +957,20 @@ export class IslandView {
     this.ambientHigh(g, dt, V);
     // smog: tints only what is drawn
     // smog eases toward what the air is now, so cleaner air visibly clears it
-    const smogNow = this.shape.world ? 0 : clamp((65 - st.env.air) / 60, 0, 1) * (st.disaster?.type === 'airpol' ? 1.3 : 1);
+    // dirty air hangs as a brown haze over everything; the starting 30 is a visible smog that clears as the air does
+    const smogNow = clamp((54 - st.env.air) / 40, 0, 1) * (st.disaster?.type === 'airpol' ? 1.3 : 1) * (this.shape.world ? 0.8 : 1);
     this.smog = this.smog == null ? smogNow : this.smog + (smogNow - this.smog) * Math.min(1, dt * 0.8);
     const smog = this.smog;
     if (smog > 0.02) {
       g.save(); g.globalCompositeOperation = 'source-atop';
-      g.fillStyle = `rgba(122,112,92,${smog * 0.2})`; g.fillRect(V.x, V.y, V.w, V.h);
-      for (let n = 0; n < 5; n++) {
-        const cx = V.x + ((n * 211 + t * 9) % (V.w + 300)) - 150, cy = V.y + V.h * (0.15 + n * 0.17);
-        const grd = g.createRadialGradient(cx, cy, 10, cx, cy, 180);
-        grd.addColorStop(0, `rgba(118,108,90,${smog * 0.3})`); grd.addColorStop(1, 'rgba(118,108,90,0)');
-        g.fillStyle = grd; g.fillRect(cx - 180, cy - 180, 360, 360);
+      g.fillStyle = `rgba(128,98,58,${smog * 0.24})`; g.fillRect(V.x, V.y, V.w, V.h);
+      // drifting banks of brown smog, sized to the view so they read at any zoom
+      const R = Math.max(V.w, V.h) * 0.32;
+      for (let n = 0; n < 6; n++) {
+        const cx = V.x + ((n * 0.29 + t * 0.006 * (1 + n * 0.2)) % 1.3 - 0.15) * V.w, cy = V.y + V.h * (0.1 + n * 0.16);
+        const grd = g.createRadialGradient(cx, cy, R * 0.05, cx, cy, R);
+        grd.addColorStop(0, `rgba(132,104,68,${smog * 0.34})`); grd.addColorStop(1, 'rgba(132,104,68,0)');
+        g.fillStyle = grd; g.fillRect(cx - R, cy - R, R * 2, R * 2);
       }
       g.restore();
     }
@@ -886,9 +1003,20 @@ export class WorldView extends IslandView {
     const g = b.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr);
     const { obj, roadSet, paved, litterSet, seaLitter, reeds, flood, look, grassC, waterC, sand, foreignTile } = this.plan();
     const isLand = (a, c) => a >= 0 && c >= 0 && a < N && c < N && sh.anyLand[c * N + a];
-    this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null;
-    // the open sea is one patterned fill; water near land is drawn tile by tile
+    this.emit = []; this.turbines = []; this.pumps = []; this.fires = []; this.sparkles = []; this.train = null; this.slicks = [];
+    const oil = slickRate(env.water, st);
+    // the open sea is one textured fill; the shallows, the shore and the land are one smooth painting of
+    // the whole map (made once for these colours), so coasts curve instead of stepping tile by tile
     g.fillStyle = seaPattern(g); g.fillRect(cr.x, cr.y, cr.w, cr.h);
+    const T = this.terrain({ obj, grassC, waterC, sand, flood, foreignTile });
+    const WW = N * TS;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(T.water, 0, 0, WW, WW);
+    const lay = this.groundLayer ||= document.createElement('canvas');
+    if (lay.width !== b.width || lay.height !== b.height) { lay.width = b.width; lay.height = b.height; }
+    const lg = lay.getContext('2d'); lg.setTransform(1, 0, 0, 1, 0, 0); lg.clearRect(0, 0, lay.width, lay.height);
+    lg.setTransform(dpr, 0, 0, dpr, -cr.x * dpr, -cr.y * dpr); lg.imageSmoothingQuality = 'high';
+    lg.drawImage(T.land, 0, 0, WW, WW);
     const i0 = clamp(Math.floor(cr.x / TS) - 1, 0, N - 1), i1 = clamp(Math.ceil((cr.x + cr.w) / TS) + 1, 0, N - 1);
     const j0 = clamp(Math.floor(cr.y / TS) - 1, 0, N - 1), j1 = clamp(Math.ceil((cr.y + cr.h) / TS) + 1, 0, N - 1);
     const H = (a, c) => (a < 0 || c < 0 || a >= N || c >= N) ? 0 : sh.height[c * N + a];
@@ -897,35 +1025,25 @@ export class WorldView extends IslandView {
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const k = j * N + i, x = i * TS, y = j * TS;
       if (!sh.anyLand[k]) {
+        // oil slicks drift on dirty water, round your coast and out at sea
+        if (sh.toAny[k] >= 2 && hash2(i, j, 77) < oil * (sh.toAny[k] > 6 ? 0.004 : 0.016) && this.slicks.length < 45) this.slicks.push(slick(x + TS / 2, y + TS / 2, k, TS * 1.9));
         if (sh.toAny[k] > 3) continue;
-        const shallow = sh.toAny[k] === 1 ? 0.35 : sh.toAny[k] === 2 ? 0.18 : 0.06;
-        const c = mixc(mixc(waterC, OPEN_SEA, (sh.toLand[k] - 3) / 9), [150, 200, 200], shallow);
-        g.fillStyle = rgb(c, 0.95); g.fillRect(x, y, TS, TS);
-        g.fillStyle = rgb(c, 1.0 + hash2(i, j, 3) * 0.04); g.fillRect(x + 0.5, y + 0.5, TS - 1, TS - 1);
-        if (sh.toAny[k] === 1) shoreFoam(g, x + TS / 2, y + TS / 2, [isLand(i + 1, j), isLand(i - 1, j), isLand(i, j + 1), isLand(i, j - 1)], true);
         if (reeds && sh.toLand[k] === 1 && hash2(i, j, 51) < 0.6) reedBed(g, x + TS / 2, y + TS / 2, k, true);
         if (sh.toLand[k] <= 3 && hash2(i, j, 21) < seaLitter) specks(g, x + TS / 2, y + TS / 2, k, 2, true);
         else if (hash2(i, j, 9) < 0.04 * clamp(env.water / 50, 0.2, 1.6)) this.sparkles.push({ x: x + TS / 2, y: y + TS / 2, ph: hash2(i, j, 11) * 6 });
         continue;
       }
-      const theirs = !sh.land[k], ft = theirs ? foreignTile(k) : null, coastal = sh.toWater[k] === 1;
-      let top = ft ? ft.ground : grassC;
-      if (coastal) top = mixc(top, sand, 0.55);
-      if (flood && coastal && !theirs) top = mixc(top, waterC, 0.6);
-      g.fillStyle = rgb(top, 0.95 + hash2(i, j, 5) * 0.07); g.fillRect(x, y, TS + 0.4, TS + 0.4);
-      // higher ground: a lit edge to the north-west and a shaded step down to the south and east
-      const h = sh.height[k];
-      if (h > H(i, j - 1)) { g.fillStyle = rgb(top, 1.1); g.fillRect(x, y, TS, 1.5); }
-      if (h > H(i - 1, j)) { g.fillStyle = rgb(top, 1.06); g.fillRect(x, y, 1.5, TS); }
-      if (h > H(i, j + 1)) { g.fillStyle = rgb(top, 0.8); g.fillRect(x, y + TS - 2, TS, 2); }
-      if (h > H(i + 1, j)) { g.fillStyle = rgb(top, 0.86); g.fillRect(x + TS - 1.5, y, 1.5, TS); }
-      if (roadSet.has(k)) {
-        // from above a road is a thin band joining the next road tiles
-        const m = roadLinks(roadSet, N, k), w = TS * 0.26, cx = x + TS / 2, cy = y + TS / 2;
-        g.fillStyle = paved ? 'rgb(104, 106, 110)' : 'rgb(176, 152, 112)';
-        g.fillRect(cx - w / 2, cy - w / 2, w, w);
-        if (m & 1) g.fillRect(cx, cy - w / 2, TS / 2, w); if (m & 2) g.fillRect(x, cy - w / 2, TS / 2, w);
-        if (m & 4) g.fillRect(cx - w / 2, cy, w, TS / 2); if (m & 8) g.fillRect(cx - w / 2, y, w, TS / 2);
+      const theirs = !sh.land[k], ft = theirs ? foreignTile(k) : null;
+      if (roadSet.has(k) && !theirs) {
+        // from above a road is a band joining the next road tiles, with round ends and a kerb
+        const m = roadLinks(roadSet, N, k), cx = x + TS / 2, cy = y + TS / 2;
+        for (const [w, col] of [[TS * 0.34, paved ? 'rgba(214, 208, 192, .9)' : 'rgba(150, 126, 90, .5)'], [TS * 0.24, paved ? 'rgb(92, 96, 102)' : 'rgb(178, 154, 112)']]) {
+          lg.strokeStyle = col; lg.lineWidth = w; lg.lineCap = 'round'; lg.beginPath();
+          lg.moveTo(cx, cy); lg.lineTo(cx + 0.01, cy);
+          if (m & 1) { lg.moveTo(cx, cy); lg.lineTo(x + TS, cy); } if (m & 2) { lg.moveTo(cx, cy); lg.lineTo(x, cy); }
+          if (m & 4) { lg.moveTo(cx, cy); lg.lineTo(cx, y + TS); } if (m & 8) { lg.moveTo(cx, cy); lg.lineTo(cx, y); }
+          lg.stroke();
+        }
       }
       if (ft) { if (ft.what) pieces.push([k, ft.what, ft.st, ft.look, ft.f.polar]); }
       else {
@@ -933,6 +1051,12 @@ export class WorldView extends IslandView {
         if (litterSet.has(k)) pieces.push([k, 'litter', st, look, null]);
       }
     }
+    // the grain over the land alone, then the land over the water
+    lg.save(); lg.setTransform(1, 0, 0, 1, 0, 0); lg.globalCompositeOperation = 'source-atop';
+    const pat = lg.createPattern(GRAIN(), 'repeat'); pat.setTransform?.(new DOMMatrix([dpr * 0.16, 0, 0, dpr * 0.16, -cr.x * dpr, -cr.y * dpr]));
+    lg.globalAlpha = 0.5; lg.fillStyle = pat; lg.fillRect(0, 0, lay.width, lay.height);
+    lg.restore();
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(lay, 0, 0); g.restore();
     for (const [k, what, s2, lk, polar] of pieces) {
       let p = this.pos(k);
       if (what === 'tree') {
@@ -941,13 +1065,126 @@ export class WorldView extends IslandView {
         if (a < 0.35) { this.polarNow = polar; this.drawObject(g, what, { x: p.x - TS * 0.28, y: p.y - TS * 0.24 }, k + 7, s2, lk); }
         p = { x: p.x + (a - 0.5) * TS * 0.5, y: p.y + (b - 0.5) * TS * 0.5 };
       }
-      if (what === 'litter') { specks(g, p.x, p.y, k, obj.has(k) ? 3 : 5, false, obj.has(k)); continue; }
+      if (what === 'litter') { specksTop(g, p.x, p.y, k, obj.has(k) ? 2 : 3); continue; }
       this.polarNow = polar;
       this.drawObject(g, what, p, k, s2, lk);
       this.polarNow = null;
     }
     if (st.disaster?.type === 'wildfire') for (const k of sh.rural.slice(0, 6)) this.fires.push(this.pos(k));
     this.dirty = false;
+  }
+
+  /** The map's shape, measured once per map: for every pixel of a smooth painting of it (R px a tile),
+   *  how far into land it is (with a little noise, so coasts wander), how it is lit, and how deep the water. */
+  terrainShape() {
+    const sh = this.shape, N = this.N;
+    if (this.tShape?.key === this.key) return this.tShape;
+    const R = clamp(Math.round(1600 / N), 6, 16), S = N * R;
+    const Lf = new Uint8Array(S * S), Sh = new Uint8Array(S * S), Dp = new Uint8Array(S * S);
+    const at = (arr, i, j) => arr[clamp(j, 0, N - 1) * N + clamp(i, 0, N - 1)];
+    const ease = t => t * t * (3 - 2 * t);
+    const bil = (arr, fx, fy, f = v => v) => {
+      const i = Math.floor(fx), j = Math.floor(fy), u = ease(fx - i), v = ease(fy - j);
+      const a = f(at(arr, i, j)), b = f(at(arr, i + 1, j)), c = f(at(arr, i, j + 1)), d = f(at(arr, i + 1, j + 1));
+      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    };
+    const dist = v => Math.min(v, 12);
+    // the land softened over its neighbours (a 3×3 blur, twice), then blended straight between tile
+    // centres: a staircase of tiles becomes a smooth slope, and the 0.5 line through it is the coast
+    let B = Float32Array.from(sh.anyLand, v => (v ? 1 : 0));
+    for (let pass = 0; pass < 2; pass++) {
+      const nb = new Float32Array(N * N);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        let sum = 0;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) sum += at(B, i + di, j + dj) * (di ? 1 : 2) * (dj ? 1 : 2);
+        nb[j * N + i] = sum / 16;
+      }
+      B = nb;
+    }
+    const lin = (arr, fx, fy) => {
+      const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+      const a = at(arr, i, j), b = at(arr, i + 1, j), c = at(arr, i, j + 1), d = at(arr, i + 1, j + 1);
+      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    };
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const fx = (x + 0.5) / R - 0.5, fy = (y + 0.5) / R - 0.5, o = y * S + x;
+      const L = 0.06 + lin(B, fx, fy) + (vnoise(fx * 1.6, fy * 1.6, 91) - 0.5) * 0.2 + (vnoise(fx * 4, fy * 4, 93) - 0.5) * 0.07;
+      Lf[o] = clamp(Math.round(L * 200), 0, 255);                      // 100 is the shoreline
+      // light from the north-west across the (smoothed) height, and the broad patchiness of the ground
+      const H = (a, b) => bil(sh.height, a, b);
+      const dx = H(fx + 0.35, fy) - H(fx - 0.35, fy), dy = H(fx, fy + 0.35) - H(fx, fy - 0.35);
+      const shade = 1 - (dx * 0.7 + dy * 0.9) * 0.09 + H(fx, fy) * 0.012 + (vnoise(fx / 3.5, fy / 3.5, 17) - 0.5) * 0.1;
+      Sh[o] = clamp(Math.round(shade * 128), 0, 255);
+      Dp[o] = clamp(Math.round(bil(sh.toAny, fx, fy, dist) * 20), 0, 255);
+    }
+    return (this.tShape = { key: this.key, R, S, Lf, Sh, Dp });
+  }
+
+  /** The smooth painting of the map in these colours: the land (with its beaches), the water round it, and
+   *  the surf line, each a canvas of the whole map. Made again only when the colours change. */
+  terrain({ grassC, waterC, sand, flood, foreignTile }) {
+    const sh = this.shape, N = this.N, ts = this.terrainShape(), { R, S, Lf, Sh, Dp } = ts;
+    // the colour of every land tile: yours, or what you know of a neighbour's
+    const col = new Array(N * N);
+    let sig = this.key + '|' + grassC + '|' + waterC + '|' + OPEN_SEA + '|' + !!flood;
+    for (let k = 0; k < N * N; k++) if (sh.anyLand[k]) {
+      let c = sh.land[k] ? grassC : foreignTile(k).ground;
+      c = mixc(c, [176, 164, 96], vnoise((k % N) / 6, ((k / N) | 0) / 6, 23) * 0.2);
+      col[k] = c; if (!sh.land[k]) sig += c[0];
+    }
+    if (this.tCache?.sig === sig) return this.tCache;
+    const mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; return c; };
+    const landC = mk(), waterC2 = mk(), foamC = mk();
+    const li = landC.getContext('2d').createImageData(S, S), wi = waterC2.getContext('2d').createImageData(S, S), fi = foamC.getContext('2d').createImageData(S, S);
+    const L8 = li.data, W8 = wi.data, F8 = fi.data, wetSand = mixc(sand, [150, 130, 96], 0.35);
+    const nearest = (x, y) => {
+      // the nearest land tile to this pixel (its own tile, or a neighbour's, along a curved shore)
+      const i = clamp(Math.floor(x / R), 0, N - 1), j = clamp(Math.floor(y / R), 0, N - 1), k = j * N + i;
+      if (sh.anyLand[k]) return k;
+      let best = -1, bd = 9;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const a = i + di, b = j + dj; if (a < 0 || b < 0 || a >= N || b >= N || !sh.anyLand[b * N + a]) continue;
+        const d = Math.abs((a + 0.5) * R - x) + Math.abs((b + 0.5) * R - y); if (d < bd * R) { bd = d / R; best = b * N + a; }
+      }
+      return best;
+    };
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const o = y * S + x, q = o * 4, L = Lf[o] / 200, sd = Sh[o] / 128;
+      // land, with a soft edge one pixel wide, a dry beach and a wet margin
+      if (L > 0.47) {
+        const k = nearest(x, y);
+        if (k >= 0) {
+          let c = col[k];
+          const beach = clamp((0.64 - L) / 0.12, 0, 1), wet = clamp((0.55 - L) / 0.06, 0, 1);
+          if (beach > 0 && !(flood && sh.land[k])) c = mixc(mixc(c, sand, beach * 0.85), wetSand, wet * 0.6);
+          else if (flood && sh.land[k] && beach > 0) c = mixc(c, waterC, 0.6);
+          L8[q] = clamp(c[0] * sd, 0, 255); L8[q + 1] = clamp(c[1] * sd, 0, 255); L8[q + 2] = clamp(c[2] * sd, 0, 255);
+          L8[q + 3] = Math.round(clamp((L - 0.47) / 0.03, 0, 1) * 255);
+        }
+      }
+      // water round the land: turquoise shallows deepening into the open sea, faded out as it goes
+      if (L < 0.5) {
+        const d = Dp[o] / 20 + (0.5 - L) * 0.6, fade = clamp(1 - (d - 2.2) / 3.2, 0, 1);
+        if (fade > 0) {
+          const c = mixc(mixc(waterC, OPEN_SEA, (d - 1) / 4), SHALLOW, clamp(1 - d / 1.6, 0, 1) * 0.5);
+          W8[q] = c[0]; W8[q + 1] = c[1]; W8[q + 2] = c[2]; W8[q + 3] = Math.round(fade * 255);
+        }
+        // the surf: a bright line just off the shore, and a fainter one beyond it
+        const f = Math.max(clamp(1 - Math.abs(L - 0.44) / 0.035, 0, 1), clamp(1 - Math.abs(L - 0.36) / 0.03, 0, 1) * 0.45);
+        if (f > 0) { F8[q] = F8[q + 1] = F8[q + 2] = 250; F8[q + 3] = Math.round(f * 220); }
+      }
+    }
+    landC.getContext('2d').putImageData(li, 0, 0); waterC2.getContext('2d').putImageData(wi, 0, 0); foamC.getContext('2d').putImageData(fi, 0, 0);
+    return (this.tCache = { sig, land: landC, water: waterC2, foam: foamC });
+  }
+
+  /** The surf laps along the smooth shore: the foam line breathing in and out. */
+  drawSurf(g, t) {
+    const T = this.tCache; if (!T) return true;
+    const W = this.N * TS;
+    g.globalAlpha = 0.45 + 0.35 * Math.sin(t * 1.1); g.drawImage(T.foam, 0, 0, W, W);
+    g.globalAlpha = 1;
+    return true;
   }
 
   tileXY(fi, fj) { return { x: (fi + 0.5) * TS, y: (fj + 0.5) * TS }; }
@@ -960,7 +1197,7 @@ export class WorldView extends IslandView {
   cloudAlpha() { return clamp(0.36 - (this.zoom() - 1) * 0.09, 0.08, 0.36); }
 
   /** From above a house is only its roof: drawn a little larger, so a town fills its blocks. */
-  pieceScale(what) { return what === 'hut' || what === 'house' || what === 'tower' ? 1.35 : 1; }
+  pieceScale(what) { return what === 'hut' || what === 'house' ? 1.6 : what === 'tower' ? 1.4 : what === 'field' ? 1.16 : 1; }
 
   /** Until the top-down sheets load: a dot for a tree, a block for anything else. */
   drawObject(g, what, p, k, st, look = 'good') {
@@ -999,17 +1236,42 @@ export class WorldView extends IslandView {
     const h = w * Hh / W;
     return { cx: (x0 + x1) / 2 - (box.x + box.w / 2) / W * w + w / 2, cy: (y0 + y1) / 2 - (box.y + box.h / 2) / Hh * h + h / 2, w };
   }
-  /** The coastline (and borders) of one country, as one path in world-view pixels. */
+  /** The coastline (and borders) of one country as smooth curves in world-view pixels: the 0.5 line of
+   *  the country's own land, softened and wobbled exactly as the painted shore is (marching squares). */
   outline(id) {
     if (this.outlines.has(id)) return this.outlines.get(id);
     const sh = this.shape, N = this.N, p = new Path2D();
-    const other = (a, b) => a < 0 || b < 0 || a >= N || b >= N || sh.owner[b * N + a] !== id;
-    for (let k = 0; k < N * N; k++) {
-      if (sh.owner[k] !== id) continue;
-      const i = k % N, j = (k / N) | 0, x = i * TS, y = j * TS;
-      const seg = (a, b, c, d) => { p.moveTo(a, b); p.lineTo(c, d); };
-      if (other(i + 1, j)) seg(x + TS, y, x + TS, y + TS); if (other(i - 1, j)) seg(x, y, x, y + TS);
-      if (other(i, j + 1)) seg(x, y + TS, x + TS, y + TS); if (other(i, j - 1)) seg(x, y, x + TS, y);
+    const at = (arr, i, j) => arr[clamp(j, 0, N - 1) * N + clamp(i, 0, N - 1)];
+    let B = Float32Array.from(sh.owner, o => (o === id ? 1 : 0));
+    for (let pass = 0; pass < 2; pass++) {
+      const nb = new Float32Array(N * N);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        let sum = 0;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) sum += at(B, i + di, j + dj) * (di ? 1 : 2) * (dj ? 1 : 2);
+        nb[j * N + i] = sum / 16;
+      }
+      B = nb;
+    }
+    // only where this country is: its tiles' box, a little wider
+    let i0 = N, i1 = 0, j0 = N, j1 = 0;
+    for (let k = 0; k < N * N; k++) if (sh.owner[k] === id) { const i = k % N, j = (k / N) | 0; i0 = Math.min(i0, i); i1 = Math.max(i1, i); j0 = Math.min(j0, j); j1 = Math.max(j1, j); }
+    const F = 4, ox = (i0 - 2) * F, oy = (j0 - 2) * F, w = (i1 - i0 + 5) * F, h = (j1 - j0 + 5) * F;
+    const val = new Float32Array((w + 1) * (h + 1));
+    for (let y = 0; y <= h; y++) for (let x = 0; x <= w; x++) {
+      const fx = (ox + x) / F, fy = (oy + y) / F, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+      const a = at(B, i, j), b = at(B, i + 1, j), c = at(B, i, j + 1), d = at(B, i + 1, j + 1);
+      val[y * (w + 1) + x] = 0.06 + a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v + (vnoise(fx * 1.6, fy * 1.6, 91) - 0.5) * 0.2 + (vnoise(fx * 4, fy * 4, 93) - 0.5) * 0.07 - 0.5;
+    }
+    const P = (x, y) => [((ox + x) / F + 0.5) * TS, ((oy + y) / F + 0.5) * TS];
+    const cut = (x0, y0, v0, x1, y1, v1) => { const t = v0 / (v0 - v1); return P(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t); };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const a = val[y * (w + 1) + x], b = val[y * (w + 1) + x + 1], c = val[(y + 1) * (w + 1) + x + 1], d = val[(y + 1) * (w + 1) + x];
+      const pts = [];
+      if ((a > 0) !== (b > 0)) pts.push(cut(x, y, a, x + 1, y, b));
+      if ((b > 0) !== (c > 0)) pts.push(cut(x + 1, y, b, x + 1, y + 1, c));
+      if ((c > 0) !== (d > 0)) pts.push(cut(x + 1, y + 1, c, x, y + 1, d));
+      if ((d > 0) !== (a > 0)) pts.push(cut(x, y + 1, d, x, y, a));
+      for (let m = 0; m + 1 < pts.length; m += 2) { p.moveTo(pts[m][0], pts[m][1]); p.lineTo(pts[m + 1][0], pts[m + 1][1]); }
     }
     this.outlines.set(id, p);
     return p;
@@ -1022,7 +1284,7 @@ export class WorldView extends IslandView {
       const c = map.countries[id]; if (!c || a < 0.02) continue;
       const p = this.mapToWorld(c.label.x, c.label.y), r = Math.sqrt(c.area) / sh.step * TS * 0.6;
       const grd = g.createRadialGradient(p.x, p.y, r * 0.1, p.x, p.y, r);
-      grd.addColorStop(0, `rgba(104, 96, 80, ${0.5 * a})`); grd.addColorStop(1, 'rgba(104, 96, 80, 0)');
+      grd.addColorStop(0, `rgba(116, 94, 64, ${0.5 * a})`); grd.addColorStop(1, 'rgba(116, 94, 64, 0)');
       g.fillStyle = grd; g.fillRect(p.x - r, p.y - r, r * 2, r * 2);
     }
     this.drawMarks(g, k, V);
@@ -1047,19 +1309,60 @@ function plazaIso(g, x, y, look) {
 }
 
 /** A park: a mown lawn with a gravel path across it and a bench. The trees are drawn over it. */
-function parkIso(g, x, y, look) {
+function parkIso(g, x, y, look, props) {
   const T = (fi, fj) => [x + (fi - fj) * TW / 2, y + (fi + fj) * TH / 2];
   diamond(g, x, y, TW * 0.94, TH * 0.94, look === 'dirty' ? 'rgb(132, 140, 84)' : look === 'verygood' ? 'rgb(96, 178, 82)' : 'rgb(108, 164, 80)');
   g.strokeStyle = 'rgb(214, 198, 160)'; g.lineWidth = 1.3; g.beginPath(); g.moveTo(...T(-0.45, 0.1)); g.quadraticCurveTo(...T(0, 0.02), ...T(0.45, -0.12)); g.stroke();
+  if (props) return;
   const [bx, by] = T(0.1, -0.22);
   g.fillStyle = 'rgb(120, 82, 52)'; g.fillRect(bx - 2.4, by - 1.6, 4.8, 1.1); g.fillStyle = 'rgb(70, 60, 52)'; g.fillRect(bx - 2, by - 0.5, 0.6, 1.2); g.fillRect(bx + 1.4, by - 0.5, 0.6, 1.2);
 }
 
+/** How much oil is on the water: none once it is fairly clean, a lot when it is filthy, more after a spill. */
+function slickRate(water, st) {
+  const spill = st.disaster?.type === 'spill' || st.disaster?.type === 'waterpol';
+  return clamp((48 - water) / 34, 0, 1) + (spill ? 0.8 : 0) - (st.upgrades?.includes('oceanclean') ? 0.5 : 0);
+}
+/** One oil slick: a ragged blot of film, fixed for this tile. */
+function slick(x, y, k, size) {
+  const r = size * (0.55 + hash2(k, 5, 78) * 0.7), pts = [];
+  for (let n = 0; n < 11; n++) pts.push(0.68 + hash2(k, n, 79) * 0.42);
+  return { x: x + (hash2(k, 1, 80) - 0.5) * size, y: y + (hash2(k, 2, 80) - 0.5) * size * 0.5, r, rot: hash2(k, 3, 80) * Math.PI, ph: hash2(k, 4, 80) * 6, pts };
+}
+/** Oil on the water: a dark film with a slow rainbow sheen at its edge. In the close-up it lies flat on the sea. */
+function drawSlicks(g, slicks, t, flat) {
+  const blob = (s, k) => {
+    g.beginPath();
+    const n = s.pts.length;
+    for (let i = 0; i <= n; i++) {
+      const a = (i % n) / n * Math.PI * 2, b = ((i + 0.5) % n) / n * Math.PI * 2, r = s.r * k * s.pts[i % n], r2 = s.r * k * (s.pts[i % n] + s.pts[(i + 1) % n]) / 2;
+      if (!i) g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else g.quadraticCurveTo(Math.cos(a - Math.PI / n) * r2 * 1.08, Math.sin(a - Math.PI / n) * r2 * 1.08, Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath();
+  };
+  for (const s of slicks) {
+    g.save(); g.translate(s.x, s.y); if (flat) g.scale(1, 0.5);
+    g.rotate(s.rot + Math.sin(t * 0.05 + s.ph) * 0.12); g.scale(1.7, 0.62);
+    const h = (t * 12 + s.ph * 60) % 360;
+    // a thin dark film, its colour pooling a little darker in the middle
+    const film = g.createRadialGradient(0, 0, 0, 0, 0, s.r);
+    film.addColorStop(0, 'rgba(26,24,20,0.42)'); film.addColorStop(0.7, 'rgba(34,30,28,0.3)'); film.addColorStop(1, 'rgba(34,30,28,0.12)');
+    blob(s, 1); g.fillStyle = film; g.fill();
+    // the rainbow sheen: swirls of violet, green and gold that slowly shift
+    g.lineWidth = s.r * 0.07; g.lineJoin = 'round';
+    [[0.92, 0, 0.42], [0.74, 120, 0.36], [0.55, 240, 0.3]].forEach(([k, dh, a]) => { blob(s, k); g.strokeStyle = `hsla(${(h + dh) % 360},70%,62%,${a})`; g.stroke(); });
+    g.restore();
+  }
+}
+
 /** The open sea under the close-up, in screen pixels: hazy toward the horizon, deep below, with a slow swell. */
-function openSea(g, w, h, t, z) {
-  const grd = g.createLinearGradient(0, 0, 0, h);
-  grd.addColorStop(0, 'rgb(118, 158, 168)'); grd.addColorStop(0.2, 'rgb(64, 118, 138)');
-  grd.addColorStop(0.55, rgb(OPEN_SEA)); grd.addColorStop(1, 'rgb(30, 74, 98)');
+function openSea(g, w, h, t, z, smog = 0) {
+  const grd = g.createLinearGradient(0, 0, 0, h), m = Math.max(seaMurk, 0);
+  // a dirty sea is olive and dark; a smoggy sky turns the horizon brown
+  grd.addColorStop(0, rgb(mixc(mixc([118, 158, 168], [128, 132, 104], m), [150, 122, 84], smog * 0.8)));
+  grd.addColorStop(0.2, rgb(mixc(mixc([64, 118, 138], [80, 92, 68], m), [112, 96, 70], smog * 0.5)));
+  grd.addColorStop(0.55, rgb(OPEN_SEA)); grd.addColorStop(1, rgb(mixc([30, 74, 98], [42, 52, 40], m)));
   g.fillStyle = grd; g.fillRect(0, 0, w, h);
   // the swell: long faint crests that drift toward you, closer together near the horizon
   g.strokeStyle = 'rgba(220, 240, 240, 0.07)'; g.lineWidth = Math.max(1, h / 700);
@@ -1108,16 +1411,84 @@ function shoreFoam(g, x, y, sides, top) {
 
 function seaPattern(g) {
   if (!seaPat) {
-    const c = document.createElement('canvas'); c.width = TS * 4; c.height = TS * 4;
-    const q = c.getContext('2d');
-    q.fillStyle = rgb(OPEN_SEA, 0.95); q.fillRect(0, 0, c.width, c.height);
-    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) { q.fillStyle = rgb(OPEN_SEA, 1.0 + hash2(i, j, 3) * 0.04); q.fillRect(i * TS + 0.5, j * TS + 0.5, TS - 1, TS - 1); }
-    seaPat = c;
+    // the open sea: a soft, seamless swell of deeper and lighter blue, a few tiles across
+    const S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+    const q = c.getContext('2d'), im = q.createImageData(S, S);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      let n = 0, amp = 0.55;
+      for (const [cells, seed] of [[4, 31], [8, 33], [16, 35]]) {
+        const f = cells / S, X = x * f, Y = y * f, i = Math.floor(X), j = Math.floor(Y), fx = X - i, fy = Y - j, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+        const h = (a, b) => hash2(((a % cells) + cells) % cells, ((b % cells) + cells) % cells, seed);
+        const A = h(i, j), B = h(i + 1, j), C = h(i, j + 1), D2 = h(i + 1, j + 1);
+        n += (A + (B - A) * u + (C - A) * v + (A - B - C + D2) * u * v) * amp; amp *= 0.5;
+      }
+      const k = 0.9 + n * 0.14, o = (y * S + x) * 4;
+      im.data[o] = OPEN_SEA[0] * k; im.data[o + 1] = OPEN_SEA[1] * k; im.data[o + 2] = OPEN_SEA[2] * k; im.data[o + 3] = 255;
+    }
+    q.putImageData(im, 0, 0); seaPat = c;
   }
-  return g.createPattern(seaPat, 'repeat');
+  const pat = g.createPattern(seaPat, 'repeat'); pat.setTransform?.(new DOMMatrix([0.5, 0, 0, 0.5, 0, 0]));
+  return pat;
 }
 
 // ---------- drawing helpers ----------
+/** Smooth value noise in 0–1: hash2 on whole numbers, eased between them. */
+function vnoise(x, y, seed) {
+  const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const a = hash2(i, j, seed), b = hash2(i + 1, j, seed), c = hash2(i, j + 1, seed), d = hash2(i + 1, j + 1, seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+/** A seamless square of fine mottle (dark and light flecks on clear), laid over the ground as a pattern. */
+let grainC = null;
+const GRAIN = () => grainC ||= (() => {
+  const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
+  const q = c.getContext('2d'), im = q.createImageData(S, S);
+  const wrap = (x, y, f, seed) => vnoise(x * f, y * f, seed);       // a period of S/f cells tiles seamlessly below
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    // three octaves, each wrapping on the square's edge
+    let n = 0, amp = 0.5;
+    for (const [cells, seed] of [[8, 3], [16, 5], [32, 7]]) {
+      const f = cells / S, X = x * f, Y = y * f, i = Math.floor(X), j = Math.floor(Y), fx = X - i, fy = Y - j, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+      const h = (a, b) => hash2(((a % cells) + cells) % cells, ((b % cells) + cells) % cells, seed);
+      const A = h(i, j), B = h(i + 1, j), C = h(i, j + 1), D2 = h(i + 1, j + 1);
+      n += (A + (B - A) * u + (C - A) * v + (A - B - C + D2) * u * v) * amp; amp *= 0.5;
+    }
+    const fleck = hash2(x, y, 11), o = (y * S + x) * 4;
+    const dark = n < 0.42 || fleck < 0.06, light = !dark && (n > 0.6 || fleck > 0.95);
+    im.data[o] = im.data[o + 1] = im.data[o + 2] = light ? 255 : 0;
+    im.data[o + 3] = dark ? Math.round((0.42 - Math.min(n, 0.42)) * 220 + (fleck < 0.06 ? 34 : 0)) : light ? Math.round((Math.max(n, 0.6) - 0.6) * 160 + (fleck > 0.95 ? 22 : 0)) : 0;
+  }
+  q.putImageData(im, 0, 0); return c;
+})();
+/** Blades of grass on a tile: a few darker and lighter strokes, set by the tile's hash. */
+function grassTufts(g, x, y, k, top, sandy) {
+  g.lineCap = 'round'; g.lineWidth = 0.42;
+  for (const [tone, s0] of [[0.74, 0], [1.14, 20]]) {
+    g.strokeStyle = rgb(sandy ? mixc(top, [120, 140, 80], 0.4) : top, tone); g.beginPath();
+    for (let m = 0; m < (sandy ? 2 : 4); m++) {
+      const u = hash2(k, m + s0, 71) - 0.5, v = hash2(k, m + s0, 73) - 0.5, px = x + (u - v) * TW * 0.42, py = y + (u + v) * TH * 0.42;
+      const lean = (hash2(k, m + s0, 75) - 0.5) * 0.9, h = 1.1 + hash2(k, m + s0, 77) * 1.3;
+      g.moveTo(px - 0.5, py); g.lineTo(px - 0.5 + lean, py - h); g.moveTo(px + 0.4, py); g.lineTo(px + 0.4 + lean * 1.3, py - h * 0.8);
+    }
+    g.stroke();
+  }
+}
+/** Bands of rock along a cliff face, from (ax, ay) to (bx, by) along its top, `h` px tall. */
+function strata(g, ax, ay, bx, by, h, c, k) {
+  if (h < 4) return;
+  g.strokeStyle = rgb(c, k * 0.82); g.lineWidth = 0.45; g.beginPath();
+  for (let f = 0.38; f < 1; f += 0.34) { g.moveTo(ax, ay + h * f); g.lineTo(bx, by + h * f); }
+  g.stroke();
+}
+/** Faint ripples on shallow water: two short arcs, lighter than the water under them. */
+function ripplesIso(g, x, y, k, c, a) {
+  g.strokeStyle = `rgba(${Math.min(255, c[0] + 60)}, ${Math.min(255, c[1] + 60)}, ${Math.min(255, c[2] + 50)}, ${0.35 * a})`; g.lineWidth = 0.5; g.beginPath();
+  for (let m = 0; m < 2; m++) {
+    const u = hash2(k, m, 81) - 0.5, v = hash2(k, m, 83) - 0.5, px = x + (u - v) * TW * 0.4, py = y + (u + v) * TH * 0.4, w = 2.5 + hash2(k, m, 85) * 3;
+    g.moveTo(px - w, py); g.quadraticCurveTo(px, py - 0.8, px + w, py);
+  }
+  g.stroke();
+}
 // a reed bed on the water's edge: a soft green patch and a few stems (from above: clumps)
 function reedBed(g, x, y, k, top) {
   const r = n => hash2(k, n, 59);
@@ -1149,16 +1520,29 @@ function puffCanvas(c0) {
 const PUFF = () => (puffC ||= puffCanvas('255,255,255'));
 const PUFF_SHADE = () => (shadeC ||= puffCanvas('18,34,40'));
 // bits of rubbish on a tile: paper, bottles, cans (or brown scum and bottles afloat)
-const TRASH = [[236, 230, 214], [104, 156, 196], [196, 84, 62], [216, 196, 104]];
+const TRASH = [[226, 220, 204], [96, 142, 170], [176, 88, 70], [196, 180, 112], [120, 150, 104]];
 function specks(g, x, y, k, n, wet, front) {
   for (let m = 0; m < n; m++) {
     // with a building on the tile, keep to its front edge, where the street is
     const u = hash2(k, m, 41) - 0.5, v = front ? 0.32 + hash2(k, m, 43) * 0.16 : hash2(k, m, 43) - 0.5;
     const px = x + (u - v) * TW * 0.5, py = y + (u + v) * TH * 0.5;
     const c = wet && m % 2 ? [120, 108, 70] : TRASH[Math.floor(hash2(k, m, 47) * TRASH.length)];
-    g.fillStyle = rgb(c, wet ? 0.85 : 1);
-    if (wet && m % 2) { g.beginPath(); g.ellipse(px, py, 3.4, 1.4, 0, 0, Math.PI * 2); g.fill(); }
-    else { g.fillRect(px - 1.4, py - 1, 2.8, 2); g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(px - 1.4, py + 1, 2.8, 0.7); }
+    if (wet && m % 2) { g.fillStyle = rgb(c, 0.85); g.beginPath(); g.ellipse(px, py, 3.4, 1.4, 0, 0, Math.PI * 2); g.fill(); continue; }
+    // a small crumpled scrap, a bottle or a can lying flat, with its shadow: not a coloured tile
+    const a = hash2(k, m, 49) * Math.PI, kind = hash2(k, m, 53);
+    g.save(); g.translate(px, py); g.scale(1, 0.55); g.rotate(a);
+    g.fillStyle = 'rgba(0,0,0,.2)'; g.beginPath(); g.ellipse(0.25, 0.5, 1.1, 0.7, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = rgb(c, wet ? 0.8 : 0.92);
+    if (kind < 0.4) { g.beginPath(); g.moveTo(-0.9, -0.5); g.lineTo(0.2, -0.8); g.lineTo(0.9, 0.1); g.lineTo(0.1, 0.8); g.lineTo(-0.8, 0.4); g.closePath(); g.fill(); }
+    else { g.fillRect(-1.1, -0.35, 2.2, 0.7); g.fillStyle = 'rgba(255,255,255,.45)'; g.fillRect(-1.1, -0.35, 2.2, 0.22); }
+    g.restore();
+  }
+}
+// litter seen from above: a few small flecks inside the tile
+function specksTop(g, x, y, k, n) {
+  for (let m = 0; m < n; m++) {
+    const px = x + (hash2(k, m, 41) - 0.5) * TS * 0.8, py = y + (hash2(k, m, 43) - 0.5) * TS * 0.8;
+    g.fillStyle = rgb(TRASH[Math.floor(hash2(k, m, 47) * TRASH.length)], 0.9); g.fillRect(px - 0.7, py - 0.5, 1.4, 1);
   }
 }
 function shuffle(rng, a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
